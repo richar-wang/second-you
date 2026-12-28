@@ -129,15 +129,14 @@ def harvest(home=HOME, output=OUTPUT):
                 if data.get("type") == "user_message":
                     add(thread, event["timestamp"], data["message"], folder)
 
-    history = home / "history.jsonl"
-    if history.is_file():
-        for item in records(history, counts):
+    log = home / "history.jsonl"
+    if log.is_file():
+        for item in records(log, counts):
             thread = item.get("session_id")
             if thread in projects:
                 add(thread, item["ts"], item["text"], "cli_history")
 
-    output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with closing(sqlite3.connect(output)) as db, db:
+    with closing(history.private_db(output)) as db, db:
         db.execute("PRAGMA secure_delete=ON")
         db.execute("BEGIN IMMEDIATE")
         db.execute(

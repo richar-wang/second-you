@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import random
 import statistics
 from pathlib import Path
@@ -15,9 +16,10 @@ def norm(s):
 
 
 def write(p, objects):
-    with p.open("x", encoding="utf-8") as f:
-        for r in objects:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    with open(
+        p, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)
+    ) as f:
+        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in objects)
 
 
 def read(p):
@@ -83,7 +85,7 @@ def prepare(folder, count=100):
         gold.append({"id": i + 1, "thread": b.thread, "ts": b.ts, "target": b.user})
         control.append(case)
         personal.append({**case, **extra})
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     write(folder / "gold.jsonl", gold)
     for name, arm in [("control", control), ("personal", personal)]:
         # A later request may be an earlier case's answer. Never batch cases.

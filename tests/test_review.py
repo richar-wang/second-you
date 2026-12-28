@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -34,6 +35,46 @@ class Review(unittest.TestCase):
         )
         paths.start()
         self.addCleanup(paths.stop)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
+    def test_private_permissions(self):
+        mask = os.umask(0o022)
+        try:
+            h.refresh_claude()
+            self.test_export()
+            for p in [h.DATA / "claude.sqlite3", h.DATA / "chatgpt.sqlite3"]:
+                self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(h.DATA.stat().st_mode & 0o777, 0o700)
+            h.DATA.chmod(0o755)
+            p = h.DATA / "claude.sqlite3"
+            p.chmod(0o644)
+            with p.open("rb") as old:
+                before = old.read()
+                folder = self.home / ".claude/projects/upgrade"
+                folder.mkdir(parents=True)
+                line = json.dumps(
+                    {
+                        "type": "user",
+                        "entrypoint": "cli",
+                        "timestamp": "2022-01-01",
+                        "message": {
+                            "content": "Fresh synthetic private message after upgrade."
+                        },
+                    }
+                )
+                (folder / "session.jsonl").write_text(line + "\n")
+                h.refresh_claude()
+                old.seek(0)
+                self.assertEqual(before, old.read())
+                self.assertNotEqual(os.fstat(old.fileno()).st_ino, p.stat().st_ino)
+                self.assertIn(b"Fresh synthetic private message", p.read_bytes())
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(h.DATA.stat().st_mode & 0o777, 0o700)
+            out = self.home / "demo.jsonl"
+            benchmark.write(out, [{"id": 1}])
+            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+        finally:
+            os.umask(mask)
 
     def test_models(self):
         models = ["gpt-7-sol", "gpt-6.9-astra", "gpt-6.10-astra", "gpt-7-astra-preview"]

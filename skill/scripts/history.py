@@ -3,12 +3,13 @@
 import argparse
 import json
 import math
+import os
 import re
 import sqlite3
-
-# Retrieval stays local. The separate launcher submits selected evidence to Codex.
 import sys
+import tempfile
 from collections import Counter
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from zipfile import ZipFile
@@ -54,6 +55,41 @@ def iso(ts):
     return datetime.fromtimestamp(ts / 1000, UTC).isoformat()
 
 
+def private_db(path):
+    """Protect this skill's derived cache before SQLite writes any excerpts."""
+    folder = path.parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if folder.resolve() != folder.parent.resolve() / folder.name or path.is_symlink():
+        raise PermissionError("Refusing a linked cache directory or database")
+    if os.name == "posix":
+        folder.chmod(0o700)
+        if not path.exists():
+            path.touch(mode=0o600, exist_ok=False)
+        elif path.stat().st_mode & 0o077:
+            # Keep old descriptors from observing new writes after an upgrade.
+            if any(
+                Path(str(path) + suffix).exists()
+                for suffix in ("-journal", "-wal", "-shm")
+            ):
+                raise PermissionError(
+                    "Retry cache migration when no other writer is active"
+                )
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as pending:
+                tmp = Path(pending.name)
+            try:
+                with (
+                    closing(read_db(path)) as old,
+                    closing(sqlite3.connect(tmp)) as fresh,
+                ):
+                    old.backup(fresh)
+                path.chmod(0o600)
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        path.chmod(0o600)
+    return sqlite3.connect(path)
+
+
 def read_db(path):
     return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
 
@@ -86,8 +122,7 @@ def t3_rows():
 def refresh_claude():
     # Supplement CLI history with typed turns retained only in full sessions.
     # Main session files only. Avoid pulling tool results into the index.
-    DATA.mkdir(exist_ok=True, parents=True)
-    db = sqlite3.connect(DATA / "claude.sqlite3")
+    db = private_db(DATA / "claude.sqlite3")
     db.executescript("""
         create table if not exists files(path text primary key, stamp integer);
         create table if not exists messages(path text,thread text,ts text,project text,text text);
@@ -213,8 +248,7 @@ def import_chatgpt(path):
                 rows.append((thread, iso(ts * 1000) if ts else "", "", text))
     if not rows:
         raise ValueError("No usable ChatGPT messages found. Existing index unchanged.")
-    DATA.mkdir(exist_ok=True, parents=True)
-    db = sqlite3.connect(DATA / "chatgpt.sqlite3")
+    db = private_db(DATA / "chatgpt.sqlite3")
     with db:
         db.execute(
             "create table if not exists messages(thread text,ts text,project text,text text)"
