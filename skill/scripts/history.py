@@ -1,0 +1,453 @@
+"""Local user-only evidence for Second You. No network or model calls."""
+
+import argparse
+import json
+import math
+import re
+import sqlite3
+
+# Retrieval stays local. The separate launcher submits selected evidence to Codex.
+import sys
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+from zipfile import ZipFile
+
+HOME = Path.home()
+STATE_NAME = "second-you"
+DATA = HOME / ".codex" / STATE_NAME
+CODEX = DATA / "codex.sqlite3"
+T3 = HOME / ".t3/userdata/statev2.sqlite"
+EXCLUDE = re.compile(
+    r"^(/[\w-]+(?:\s|$)|<|#{1,3}\s*(?:AGENTS|Instructions|Task|Environment|Context)|"
+    r"delegated task node:|You are (?:an? |the |Codex)|This (?:is an app-generated|session is being continued)|"
+    r"\[(?:request interrupted|pasted|image|attached)|(?:implement|execute) the following plan|"
+    r"Assistant:|System:|Human:|(?:PS )?[A-Z]:\\|https?://\S+$)",
+    re.IGNORECASE,
+)
+SECRET = re.compile(
+    r"(?i)(?:\b(?:bearer|password|passphrase|api[_ -]?key|access[_ -]?token|secret|private key)"
+    r"[\s:=]+[\"']?\S{6,}|(?:sk-|ghp_|github_pat_|xox[baprs]-|AKIA|AIza)[\w-]{12,}|"
+    r"-----BEGIN .*PRIVATE KEY|[A-Za-z0-9_+/=-]{48,}|[\w.+-]+@[\w.-]+\.\w+|"
+    r"(?:\d[ -]?){13,19}\b)"
+)
+
+
+def clean(raw):
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if EXCLUDE.search(s) or SECRET.search(s):
+        return ""
+    # Exclude pasted artifacts, code fences and quoted conversations.
+    s = re.split(
+        r"(?m)^ *(?:\x60{3}|> |<\w+|---+$|\[Pasted |#{1,4} |This is an app-generated request|(?:user|assistant): )",
+        s,
+    )[0]
+    if len(s) > 3000 or len(s.splitlines()) > 22 or s.count("{") > 2:
+        return ""
+    s = re.sub(r"https?://\S+|(?:[A-Za-z]:\\|/Users/|/home/)\S+", "[path]", s)
+    return s.strip()
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts / 1000, UTC).isoformat()
+
+
+def read_db(path):
+    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+
+
+def records(path):
+    with path.open("rb") as f:
+        for line in f:
+            try:
+                yield json.loads(line)
+            except ValueError:
+                continue
+
+
+def t3_rows():
+    db = read_db(T3)
+    try:
+        for tid, ts, root, text in db.execute("""
+            select m.thread_id,m.created_at,p.workspace_root,json_extract(m.payload_json,'$.text')
+            from orchestration_v2_projection_messages m
+            join orchestration_v2_projection_threads t using(thread_id)
+            join projection_projects p using(project_id)
+            where m.role='user' and json_extract(m.payload_json,'$.createdBy')='user'
+            and t.deleted_at is null and p.deleted_at is null
+        """):
+            yield "t3", tid, ts, root, text
+    finally:
+        db.close()
+
+
+def refresh_claude():
+    # Supplement CLI history with typed turns retained only in full sessions.
+    # Main session files only. Avoid pulling tool results into the index.
+    DATA.mkdir(exist_ok=True, parents=True)
+    db = sqlite3.connect(DATA / "claude.sqlite3")
+    db.executescript("""
+        create table if not exists files(path text primary key, stamp integer);
+        create table if not exists messages(path text,thread text,ts text,project text,text text);
+        create index if not exists byfile on messages(path);
+    """)
+    from feedback import safe, short
+
+    if db.execute("pragma user_version").fetchone()[0] != 2:
+        db.execute(
+            "create table if not exists turns(path text, thread text, ts text, user text, answer text)"
+        )
+        db.execute("pragma user_version=2")
+        db.execute("delete from files")
+        db.commit()
+    old = dict(db.execute("select path,stamp from files"))
+    for p in (HOME / ".claude/projects").glob("*/*.jsonl"):
+        stamp = p.stat().st_mtime_ns
+        if old.pop(str(p), None) == stamp:
+            continue
+        rows, turns = [], []
+        with p.open("rb") as f:
+            for line in f:
+                if len(line) > 100000 or not (
+                    b'"assistant"' in line or b'"user"' in line
+                ):
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if d.get("type") == "assistant" and turns and not d.get("isSidechain"):
+                    blocks = d.get("message", {}).get("content", [])
+                    if isinstance(blocks, list) and any(
+                        b.get("type") == "tool_use" for b in blocks
+                    ):
+                        turns[-1][-1] = ""
+                    elif isinstance(blocks, list):
+                        text = " ".join(
+                            b.get("text", "") for b in blocks if b.get("type") == "text"
+                        )
+                        if text:
+                            turns[-1][-1] = short(safe(text), 1200)
+                    continue
+                if (
+                    d.get("type") != "user"
+                    or d.get("entrypoint") != "cli"
+                    or d.get("turnOrigin") not in ("human", None)
+                    or any(
+                        d.get(k)
+                        for k in [
+                            "isSidechain",
+                            "isMeta",
+                            "isCompactSummary",
+                            "toolUseResult",
+                        ]
+                    )
+                ):
+                    continue
+                text = clean(d.get("message", {}).get("content"))
+                if text and not PRIVATE.search(text):
+                    rows.append(
+                        (
+                            str(p),
+                            d.get("sessionId", p.stem),
+                            d.get("timestamp"),
+                            d.get("cwd"),
+                            text,
+                        )
+                    )
+                if isinstance(d.get("message", {}).get("content"), str):
+                    turns.append(
+                        [str(p), p.stem, d.get("timestamp") or "", safe(text), ""]
+                    )
+        with db:
+            db.execute("delete from turns where path=?", (str(p),))
+            db.executemany("insert into turns values(?,?,?,?,?)", turns)
+            db.execute("delete from messages where path=?", (str(p),))
+            db.executemany("insert into messages values(?,?,?,?,?)", rows)
+            db.execute("insert or replace into files values(?,?)", (str(p), stamp))
+    with db:
+        for path in old:
+            db.execute("delete from turns where path=?", (path,))
+            db.execute("delete from messages where path=?", (path,))
+            db.execute("delete from files where path=?", (path,))
+    db.close()
+
+
+def chatgpt_records(path):
+    if path.suffix.lower() == ".zip":
+        with ZipFile(path) as archive:
+            for name in archive.namelist():
+                if re.fullmatch(r"conversations(?:[-_]\d+)?\.json", Path(name).name):
+                    with archive.open(name) as stream:
+                        yield from json.load(stream)
+    else:
+        with path.open("rb") as stream:
+            yield from json.load(stream)
+
+
+def import_chatgpt(path):
+    """Import only user text from an explicitly supplied ChatGPT export."""
+    rows = []
+    for chat in chatgpt_records(path):
+        thread = chat.get("conversation_id") or chat.get("id")
+        for node in (chat.get("mapping") or {}).values():
+            msg = node.get("message") or {}
+            if (
+                not thread
+                or (msg.get("author") or {}).get("role") != "user"
+                or (msg.get("metadata") or {}).get(
+                    "is_visually_hidden_from_conversation"
+                )
+            ):
+                continue
+            content = msg.get("content") or {}
+            if content.get("content_type") not in ("text", "multimodal_text"):
+                continue
+            text = clean(
+                "\n".join(s for s in content.get("parts", []) if isinstance(s, str))
+            )
+            if text and not PRIVATE.search(text):
+                ts = msg.get("create_time") or chat.get("create_time")
+                rows.append((thread, iso(ts * 1000) if ts else "", "", text))
+    if not rows:
+        raise ValueError("No usable ChatGPT messages found. Existing index unchanged.")
+    DATA.mkdir(exist_ok=True, parents=True)
+    db = sqlite3.connect(DATA / "chatgpt.sqlite3")
+    with db:
+        db.execute(
+            "create table if not exists messages(thread text,ts text,project text,text text)"
+        )
+        db.execute("delete from messages")
+        db.executemany("insert into messages values(?,?,?,?)", rows)
+    db.close()
+
+
+def load_rows():
+    sources = {}
+    for label, path in [
+        ("Claude", HOME / ".claude/history.jsonl"),
+        ("Antigravity", HOME / ".gemini/antigravity-cli/history.jsonl"),
+    ]:
+        if path.exists():
+            sources[label] = [
+                (
+                    label,
+                    d.get("sessionId") or str(d["timestamp"]),
+                    iso(d["timestamp"]),
+                    d.get("project") or d.get("workspace"),
+                    d.get("display"),
+                )
+                for d in records(path)
+                if not d.get("type") and d.get("timestamp")
+            ]
+    if T3.exists():
+        try:
+            sources["T3"] = list(t3_rows())
+        except sqlite3.Error as err:
+            print(f"T3 unavailable: {err}", file=sys.stderr)
+    for label, path in [
+        ("Claude", DATA / "claude.sqlite3"),
+        ("Codex", CODEX),
+        ("ChatGPT", DATA / "chatgpt.sqlite3"),
+    ]:
+        if path.exists():
+            db = read_db(path)
+            try:
+                sources.setdefault(label, []).extend(
+                    (label, *r)
+                    for r in db.execute("select thread,ts,project,text from messages")
+                )
+            finally:
+                db.close()
+    return sources
+
+
+OPINION = re.compile(
+    r"\b(?:i (?:think|feel|like|hate|love|prefer|mean|want|would|don't|dont|just|actually)|"
+    r"we (?:should|could|need)|why (?:would|are|is|do)|what if|my (?:issue|point|problem|concern)|"
+    r"makes? sense|instead|rather|doesn't|looks?|seems?|but|honestly|actually)\b",
+    re.IGNORECASE,
+)
+PRIVATE = re.compile(
+    r"\b(?:girlfriend|boyfriend|my (?:wife|husband|family|mom|dad)|therap\w+|suicid\w*|"
+    r"diagnos\w*|medication|password|secret|token|credentials?|private key|api[ _-]?key)\b",
+    re.IGNORECASE,
+)
+
+
+def words(s):
+    return set(re.findall(r"[a-z0-9]{2,}", s.lower()))
+
+
+def collect(sources):
+    unique = {}
+    # Identical text can occur in native and wrapper logs, or in forked threads.
+    for rows in sources.values():
+        for label, tid, ts, root, raw in rows:
+            body = clean(raw)
+            if len(body) < 12 or len(words(body)) < 3 or PRIVATE.search(body):
+                continue
+            key = " ".join(body.lower().split())
+            if key in unique:
+                continue
+            unique[key] = (label, str(tid), ts or "", root or "", body)
+    return sorted(unique.values(), key=lambda x: x[2])
+
+
+def select(rows, project, terms, aliases):
+    # Many projects share the same home-directory working directory.
+    # Weight explicit project references over directory and topic inference.
+    path = Path(project).resolve()
+    target = path != HOME and path != Path(path.anchor)
+    names = [s for s in ([path.name] if target else []) + aliases if s.strip()]
+    patterns = []
+    for name in names:
+        parts = re.findall(r"\w+", name.lower().replace("_", " "))
+        if parts:
+            patterns.append(
+                re.compile(
+                    r"(?<!\w)" + r"[\W_]*".join(map(re.escape, parts)) + r"(?!\w)"
+                )
+            )
+    cues = words(" ".join(terms + names))
+    tokens = [words(x[4]) for x in rows]
+    freq = Counter(w for ws in tokens for w in ws & cues)
+    direct, local, related, voice = {}, {}, {}, {}
+    neighbors = {}
+    for i, (source, tid, ts, root, body) in enumerate(rows):
+        key = (source, tid)
+        if any(p.search(body.lower()) for p in patterns):
+            direct[i] = 2
+            neighbors[key] = ts
+        elif target and root and (Path(root) == path or path in Path(root).parents):
+            direct[i] = 1
+        elif key in neighbors and ts[:10] == neighbors[key][:10]:
+            local[i] = 1
+        score = sum(
+            math.log((1 + len(rows)) / (freq[t] + 1)) for t in sorted(tokens[i] & cues)
+        )
+        editorial = int(bool(OPINION.search(body)))
+        if score:
+            related[i] = score + 2 * editorial
+        if (
+            55 <= len(body) <= 650
+            and len(body.splitlines()) <= 5
+            and "[path]" not in body
+            and not re.search(
+                r"(?i)\b(?:second.you|autocomplete|system prompt|roleplay)\b", body
+            )
+        ):
+            voice[i] = editorial * 2 + int(len(body) >= 120)
+    seen = set()
+
+    def take(scores, limit, cap, width):
+        result, counts = [], Counter()
+        for i in sorted(scores, key=lambda j: (scores[j], j), reverse=True):
+            source, tid, ts, _root, body = rows[i]
+            if i in seen or counts[source, tid] >= cap:
+                continue
+            seen.add(i)
+            counts[source, tid] += 1
+            result.append([ts[:10], body if len(body) <= width else body[:width] + "…"])
+            if len(result) >= limit:
+                break
+        return result
+
+    result = {
+        "project_mentions_or_folder": take(direct, 12, 6, 800),
+        "nearby_same_day_context": take(local, 5, 3, 500),
+        "related_terms": take(related, 10, 3, 600),
+    }
+    # Spread writing samples over time, with extra weight on the latest quarter.
+    result["voice_only"] = []
+    for quarter in reversed(range(4)):
+        sample = {i: s for i, s in voice.items() if i * 4 // len(rows) == quarter}
+        result["voice_only"].extend(take(sample, 4 if quarter == 3 else 2, 1, 650))
+    return result
+
+
+def refresh():
+    import harvest_codex
+
+    for fn in (refresh_claude, harvest_codex.harvest):
+        try:
+            fn()
+        except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+            print(
+                f"Could not refresh {fn.__name__} ({type(exc).__name__}). Using any previous index.",
+                file=sys.stderr,
+            )
+
+
+def evidence(project, focus):
+    from feedback import examples, retrieve
+
+    refresh()
+    rows = collect(load_rows())
+    if not rows:
+        raise RuntimeError(
+            "No usable local history. Import a chat export or check your local logs."
+        )
+    terms = sorted(
+        words(focus)
+        - {"the", "with", "and", "this", "from", "what", "review", "project", "for"}
+    )
+    data = select(rows, project, terms, [])
+    # Project-specific earlier requests give related episodes more context.
+    query = (
+        project.name.replace("-", " ")
+        + " "
+        + focus
+        + " "
+        + " ".join(s for _, s in data["project_mentions_or_folder"][:3])
+    )
+    data["edits"] = retrieve(examples(), query)
+    data["eligible_count"] = len(rows)
+    return data
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("project", nargs="?", default=".")
+    ap.add_argument(
+        "--alias",
+        action="append",
+        default=[],
+        help="Project name or distinctive shorthand",
+    )
+    ap.add_argument(
+        "--terms", nargs="*", default=[], help="Distinctive subject or review terms"
+    )
+    ap.add_argument("--stats", action="store_true", help="Omit excerpts")
+    ap.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Re-index local Codex and Claude Code sessions",
+    )
+    ap.add_argument(
+        "--import-chatgpt",
+        type=Path,
+        help="Replace the optional ChatGPT index from an export ZIP or conversations.json",
+    )
+    args = ap.parse_args()
+    if args.import_chatgpt:
+        import_chatgpt(args.import_chatgpt)
+    if args.refresh:
+        refresh()
+    sources = load_rows()
+    rows = collect(sources)
+    report = {
+        "available_rows": {k: len(v) for k, v in sources.items()},
+        "unique_eligible": len(rows),
+        "date_range": [rows[0][2][:10], rows[-1][2][:10]] if rows else [],
+    }
+    if not args.stats:
+        report.update(select(rows, args.project, args.terms, args.alias))
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

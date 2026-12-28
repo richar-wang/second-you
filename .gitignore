@@ -1,0 +1,19 @@
+# Allow only distribution files. Chat exports, databases and evaluation artifacts stay untracked.
+*
+!/.gitignore
+!/README.md
+!/EVALUATION.md
+!/install.py
+!/skill/
+!/skill/agents/
+!/skill/scripts/
+!/skill/SKILL.md
+!/skill/review.md
+!/skill/agents/openai.yaml
+!/skill/scripts/astra.py
+!/skill/scripts/benchmark.py
+!/skill/scripts/feedback.py
+!/skill/scripts/harvest_codex.py
+!/skill/scripts/history.py
+!/tests/
+!/tests/test_review.py
