@@ -12,11 +12,14 @@ from collections import Counter
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 HOME = Path.home()
+CODEX_HOME = (
+    Path(os.environ.get("CODEX_HOME") or HOME / ".codex").expanduser().resolve()
+)
 STATE_NAME = "second-you"
-DATA = HOME / ".codex" / STATE_NAME
+DATA = CODEX_HOME / STATE_NAME
 CODEX = DATA / "codex.sqlite3"
 T3 = HOME / ".t3/userdata/statev2.sqlite"
 EXCLUDE = re.compile(
@@ -47,17 +50,38 @@ def clean(raw):
     )[0]
     if len(s) > 3000 or len(s.splitlines()) > 22 or s.count("{") > 2:
         return ""
-    s = re.sub(r"https?://\S+|(?:[A-Za-z]:\\|/Users/|/home/)\S+", "[path]", s)
+    s = re.sub(r"https?://\S+|(?:[A-Za-z]:[\\/]|/Users/|/home/)\S+", "[path]", s)
     return s.strip()
 
 
 def iso(ts):
-    return datetime.fromtimestamp(ts / 1000, UTC).isoformat()
+    try:
+        if isinstance(ts, str):
+            dt = datetime.fromisoformat(ts)
+            return dt.replace(tzinfo=dt.tzinfo or UTC).astimezone(UTC).isoformat()
+        return datetime.fromtimestamp(ts / 1000, UTC).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def check_cache(path=None):
+    folder = path or DATA
+    if (
+        folder.is_symlink()
+        or folder.resolve() != folder.parent.resolve() / folder.name
+        or any(
+            (p / ".git").exists() for p in (folder.resolve(), *folder.resolve().parents)
+        )
+    ):
+        raise ValueError(
+            "Keep the history cache outside version control in a private, unlinked directory."
+        )
 
 
 def private_db(path):
     """Protect this skill's derived cache before SQLite writes any excerpts."""
     folder = path.parent
+    check_cache(folder)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if folder.resolve() != folder.parent.resolve() / folder.name or path.is_symlink():
         raise PermissionError("Refusing a linked cache directory or database")
@@ -91,6 +115,10 @@ def private_db(path):
 
 
 def read_db(path):
+    if path.parent == DATA:
+        check_cache()
+        if path.is_symlink():
+            raise ValueError("Refusing a linked history cache.")
     return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
 
 
@@ -98,7 +126,9 @@ def records(path):
     with path.open("rb") as f:
         for line in f:
             try:
-                yield json.loads(line)
+                item = json.loads(line)
+                if isinstance(item, dict):
+                    yield item
             except ValueError:
                 continue
 
@@ -113,6 +143,8 @@ def t3_rows():
             join projection_projects p using(project_id)
             where m.role='user' and json_extract(m.payload_json,'$.createdBy')='user'
             and t.deleted_at is null and p.deleted_at is null
+            and m.updated_at=m.created_at
+            and coalesce(json_array_length(m.payload_json,'$.attachments'),0)=0
         """):
             yield "t3", tid, ts, root, text
     finally:
@@ -130,13 +162,19 @@ def refresh_claude():
     """)
     from feedback import safe, short
 
-    if db.execute("pragma user_version").fetchone()[0] != 2:
-        db.execute(
-            "create table if not exists turns(path text, thread text, ts text, user text, answer text)"
-        )
-        db.execute("pragma user_version=2")
-        db.execute("delete from files")
-        db.commit()
+    db.execute("pragma secure_delete=on")
+    if db.execute("pragma user_version").fetchone()[0] != 4:
+        # Older indexes may have orphaned rows for transcripts removed before
+        # the upgrade. Discard all derived rows when invalidating file stamps.
+        with db:
+            db.execute("begin immediate")
+            db.execute(
+                "create table if not exists turns(path text, thread text, ts text, user text, answer text)"
+            )
+            db.execute("delete from messages")
+            db.execute("delete from turns")
+            db.execute("delete from files")
+            db.execute("pragma user_version=4")
     old = dict(db.execute("select path,stamp from files"))
     for p in (HOME / ".claude/projects").glob("*/*.jsonl"):
         stamp = p.stat().st_mtime_ns
@@ -153,22 +191,32 @@ def refresh_claude():
                     d = json.loads(line)
                 except ValueError:
                     continue
+                if not isinstance(d, dict) or not isinstance(d.get("message"), dict):
+                    continue
                 if d.get("type") == "assistant" and turns and not d.get("isSidechain"):
                     blocks = d.get("message", {}).get("content", [])
+                    if isinstance(blocks, list) and not all(
+                        isinstance(b, dict) for b in blocks
+                    ):
+                        turns[-1][-1] = ""
+                        continue
                     if isinstance(blocks, list) and any(
                         b.get("type") == "tool_use" for b in blocks
                     ):
                         turns[-1][-1] = ""
                     elif isinstance(blocks, list):
                         text = " ".join(
-                            b.get("text", "") for b in blocks if b.get("type") == "text"
+                            b["text"]
+                            for b in blocks
+                            if b.get("type") == "text"
+                            and isinstance(b.get("text"), str)
                         )
                         if text:
                             turns[-1][-1] = short(safe(text), 1200)
                     continue
                 if (
                     d.get("type") != "user"
-                    or d.get("entrypoint") != "cli"
+                    or d.get("entrypoint") not in ("cli", None)
                     or d.get("turnOrigin") not in ("human", None)
                     or any(
                         d.get(k)
@@ -181,7 +229,29 @@ def refresh_claude():
                     )
                 ):
                     continue
-                text = clean(d.get("message", {}).get("content"))
+                raw = d["message"].get("content")
+                if isinstance(raw, list):
+                    # Keep the boundary of an attachment but never index its contents.
+                    if any(
+                        isinstance(b, dict) and b.get("type") == "tool_result"
+                        for b in raw
+                    ):
+                        continue
+                    raw = (
+                        "\n".join(
+                            b.get("text", "") for b in raw if b.get("type") == "text"
+                        )
+                        if all(
+                            isinstance(b, dict)
+                            and b.get("type") == "text"
+                            and isinstance(b.get("text"), str)
+                            for b in raw
+                        )
+                        else ""
+                    )
+                if not isinstance(raw, str):
+                    continue
+                text = clean(raw)
                 if text and not PRIVATE.search(text):
                     rows.append(
                         (
@@ -192,10 +262,7 @@ def refresh_claude():
                             text,
                         )
                     )
-                if isinstance(d.get("message", {}).get("content"), str):
-                    turns.append(
-                        [str(p), p.stem, d.get("timestamp") or "", safe(text), ""]
-                    )
+                turns.append([str(p), p.stem, d.get("timestamp") or "", safe(text), ""])
         with db:
             db.execute("delete from turns where path=?", (str(p),))
             db.executemany("insert into turns values(?,?,?,?,?)", turns)
@@ -222,13 +289,67 @@ def chatgpt_records(path):
             yield from json.load(stream)
 
 
-def import_chatgpt(path):
-    """Import only user text from an explicitly supplied ChatGPT export."""
-    rows = []
+def active_messages(chat):
+    """Use the active branch only. Never combine sibling responses."""
+    mapping = chat.get("mapping") or {}
+    node_id = chat.get("current_node")
+    path, seen = [], set()
+    while node_id and node_id in mapping:
+        if node_id in seen:
+            raise ValueError("Invalid conversation branch")
+        seen.add(node_id)
+        node = mapping[node_id]
+        path.append(node.get("message") or {})
+        node_id = node.get("parent")
+    if node_id:
+        raise ValueError("Incomplete active conversation branch")
+    return list(reversed(path))
+
+
+def chatgpt_branch(messages):
+    from feedback import safe, short
+
+    turns = []
+    for msg in messages:
+        role = (msg.get("author") or {}).get("role")
+        if role not in ("user", "assistant") or (msg.get("metadata") or {}).get(
+            "is_visually_hidden_from_conversation"
+        ):
+            continue
+        content = msg.get("content") or {}
+        parts = content.get("parts") or []
+        text = (
+            " ".join(t for t in parts if isinstance(t, str))
+            if content.get("content_type") == "text"
+            else ""
+        )
+        if role == "user":
+            stamp = msg.get("create_time")
+            turns.append([iso(stamp * 1000) if stamp else "", safe(clean(text)), ""])
+        elif (
+            turns
+            and msg.get("recipient", "all") == "all"
+            and msg.get("channel") in (None, "final")
+        ):
+            turns[-1][-1] = short(safe(text), 1200)
+    return turns
+
+
+def import_chatgpt(path, include_replies=False):
+    """Import explicit exports. Paired, visible answer excerpts are opt-in."""
+    rows, turns = [], []
     for chat in chatgpt_records(path):
         thread = chat.get("conversation_id") or chat.get("id")
-        for node in (chat.get("mapping") or {}).values():
-            msg = node.get("message") or {}
+        messages = active_messages(chat)
+        if thread and include_replies and messages:
+            turns.extend((thread, *t) for t in chatgpt_branch(messages))
+        if not messages:
+            # Only use legacy flat exports when there is no branch ambiguity.
+            nodes = (chat.get("mapping") or {}).values()
+            if any(n.get("parent") or n.get("children") for n in nodes):
+                continue
+            messages = [node.get("message") or {} for node in nodes]
+        for msg in messages:
             if (
                 not thread
                 or (msg.get("author") or {}).get("role") != "user"
@@ -248,17 +369,22 @@ def import_chatgpt(path):
                 rows.append((thread, iso(ts * 1000) if ts else "", "", text))
     if not rows:
         raise ValueError("No usable ChatGPT messages found. Existing index unchanged.")
-    db = private_db(DATA / "chatgpt.sqlite3")
-    with db:
+    with closing(private_db(DATA / "chatgpt.sqlite3")) as db, db:
+        db.execute("PRAGMA secure_delete=ON")
         db.execute(
             "create table if not exists messages(thread text,ts text,project text,text text)"
         )
         db.execute("delete from messages")
         db.executemany("insert into messages values(?,?,?,?)", rows)
-    db.close()
+        db.execute(
+            "create table if not exists turns(thread text,ts text,user text,answer text)"
+        )
+        db.execute("delete from turns")
+        db.executemany("insert into turns values(?,?,?,?)", turns)
 
 
 def load_rows():
+    check_cache()
     sources = {}
     for label, path in [
         ("Claude", HOME / ".claude/history.jsonl"),
@@ -268,13 +394,18 @@ def load_rows():
             sources[label] = [
                 (
                     label,
-                    d.get("sessionId") or str(d["timestamp"]),
+                    d.get("sessionId")
+                    or d.get("conversationId")
+                    or str(d["timestamp"]),
                     iso(d["timestamp"]),
                     d.get("project") or d.get("workspace"),
                     d.get("display"),
                 )
                 for d in records(path)
-                if not d.get("type") and d.get("timestamp")
+                if not d.get("type")
+                and d.get("timestamp")
+                and iso(d["timestamp"])
+                and not d.get("pastedContents")
             ]
     if T3.exists():
         try:
@@ -312,7 +443,7 @@ PRIVATE = re.compile(
 
 
 def words(s):
-    return set(re.findall(r"[a-z0-9]{2,}", s.lower()))
+    return set(re.findall(r"[^\W_]{2,}", s.lower()))
 
 
 def collect(sources):
@@ -360,7 +491,8 @@ def select(rows, project, terms, aliases):
         elif key in neighbors and ts[:10] == neighbors[key][:10]:
             local[i] = 1
         score = sum(
-            math.log((1 + len(rows)) / (freq[t] + 1)) for t in sorted(tokens[i] & cues)
+            math.log((1 + len(rows)) / (freq[t] + 1)) + 0.1
+            for t in sorted(tokens[i] & cues)
         )
         editorial = int(bool(OPINION.search(body)))
         if score:
@@ -399,12 +531,15 @@ def select(rows, project, terms, aliases):
     for quarter in reversed(range(4)):
         sample = {i: s for i, s in voice.items() if i * 4 // len(rows) == quarter}
         result["voice_only"].extend(take(sample, 4 if quarter == 3 else 2, 1, 650))
+    if rows and not any(result.values()):
+        result["voice_only"] = take(dict.fromkeys(range(len(rows)), 1), 3, 1, 220)
     return result
 
 
 def refresh():
     import harvest_codex
 
+    check_cache()
     for fn in (refresh_claude, harvest_codex.harvest):
         try:
             fn()
@@ -418,6 +553,12 @@ def refresh():
 def evidence(project, focus):
     from feedback import examples, retrieve
 
+    if (
+        project.resolve() == DATA.resolve()
+        or project.resolve() in DATA.resolve().parents
+        or DATA.resolve() in project.resolve().parents
+    ):
+        raise ValueError("Choose a project separate from the private history cache.")
     refresh()
     rows = collect(load_rows())
     if not rows:
@@ -466,9 +607,28 @@ def main():
         type=Path,
         help="Replace the optional ChatGPT index from an export ZIP or conversations.json",
     )
+    ap.add_argument(
+        "--include-replies",
+        action="store_true",
+        help="Include visible ChatGPT answer excerpts for paired evaluation and revision examples",
+    )
     args = ap.parse_args()
+    if args.include_replies and not args.import_chatgpt:
+        ap.error("--include-replies requires --import-chatgpt")
     if args.import_chatgpt:
-        import_chatgpt(args.import_chatgpt)
+        try:
+            import_chatgpt(args.import_chatgpt, args.include_replies)
+        except (
+            BadZipFile,
+            AttributeError,
+            TypeError,
+            KeyError,
+            json.JSONDecodeError,
+            RuntimeError,
+        ):
+            ap.error(
+                "Invalid ChatGPT export. Choose a readable ZIP or conversations JSON file. Existing index unchanged."
+            )
     if args.refresh:
         refresh()
     sources = load_rows()
@@ -484,4 +644,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        sys.exit(f"History update stopped. {exc}")

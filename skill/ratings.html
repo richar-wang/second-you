@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Second You · Private review</title>
+<style>
+*{box-sizing:border-box}
+body{background:#faf9f5;color:#1f2829;margin:0;font:16px/1.55 system-ui,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px clamp(14px,4vw,48px) 64px}
+header,footer,nav{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid #d1d2c8;padding-bottom:16px}
+header span,label,small{font-size:12px;text-transform:uppercase;letter-spacing:.08em;font-weight:650;color:#435d5d}
+h1{font:normal clamp(28px,4vw,42px) Georgia;margin:26px 0 10px}
+h2{font:normal 27px Georgia}
+p{margin:0 0 14px}summary{cursor:pointer;font-size:14px;color:#285c59;margin:10px 0}
+#dialogue{max-height:32vh;overflow:auto;border-left:3px solid #bdd1c6;padding:0 16px;margin:22px 0 14px;font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}
+button{color:inherit;cursor:pointer;padding:9px 13px;border:1px solid #b4bdb8;background:transparent;border-radius:7px;font:inherit;font-size:14px}
+button:hover,button:focus-visible{border-color:#1a6560}button[disabled]{opacity:.5;cursor:default}
+.choice{display:flex;text-align:left;align-items:flex-start;gap:14px;background:white;width:100%;font-size:16px;margin:11px 0;padding:16px;line-height:1.48}
+.choice span{white-space:pre-wrap;min-width:0;overflow-wrap:anywhere}
+.choice b{border:1px solid #bdc9c6;padding:2px 9px;border-radius:5px;color:#3c5451}
+.choice[aria-pressed=true]{background:#e3f1e7;border-color:#28715b}
+.choice[aria-pressed=true] b,#next{background:#14554a;color:white}
+footer{margin-top:20px}#status{font-size:13px;color:#465550;margin:14px 0}#stats{overflow-x:auto}
+table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:12px;border-bottom:1px solid #d1d2c8}
+@media(max-width:540px){.choice{gap:8px;padding:12px}td,th{font-size:13px;padding:6px}}
+</style></head>
+<body><main>
+<header><span>Second You &nbsp; / &nbsp; Private review</span><nav><button id="show">See results</button><button id="export">Export ratings</button></nav></header>
+<section id="review"><h1>Would you send this feedback?</h1>
+<p>Select every suggestion you'd stand behind. Skip anything you can't judge. You can stop at any time and see which version wrote the suggestions you liked.</p>
+<div id="dialogue" tabindex="0"></div><small id="index" aria-live="polite"></small><section id="choices"></section>
+<footer><button id="prev">Back</button><nav><button id="skip">Skip</button><button id="none">None of these</button><button id="next">Save &amp; next</button></nav></footer>
+</section><section id="stats" hidden></section>
+<p id="status" aria-live="polite"></p>
+</main>
+<script type="application/json" id="data">__CASES__</script>
+<script>
+const $=id=>document.getElementById(id), cases=JSON.parse($('data').textContent), key='second-you-__RUN_ID__';
+let stored={}, pos=0, picked=new Set(), persistent=true;
+try{
+ const cache=JSON.parse(localStorage.getItem(key)||'{}');
+ for(const r of cases){
+  const ballot=cache?.[r.id];
+  if(Array.isArray(ballot) && ballot.every(i=>Number.isInteger(i) && i>=0 && i<r.choices.length))
+   stored[r.id]=[...new Set(ballot)];
+ }
+}catch{persistent=false}
+function tag(t,s){const e=document.createElement(t);e.textContent=s;return e}
+function status(){$('status').textContent=persistent?'Ratings stay in this browser. Export a copy before moving this file.':'Local storage unavailable. Export ratings before closing.'}
+function sync(){
+ [...$('choices').children].forEach((el,i)=>el.setAttribute('aria-pressed',String(picked.has(i))));
+ $('next').disabled=!picked.size;
+}
+function display(){
+ const r=cases[pos]; picked=new Set(Array.isArray(stored[r.id])?stored[r.id]:[]);
+ $('index').textContent='Case '+(pos+1)+' / '+cases.length+'   ·   '+Object.keys(stored).length+' rated';
+ const ctx=$('dialogue');ctx.replaceChildren();
+ function add(el,a){
+  el.append(tag('label','You'),tag('p',a[0]));
+  if(a[1])el.append(tag('label','Assistant'),tag('p',a[1]));
+  else el.append(tag('p','Assistant reply unavailable in this archive.'));
+ }
+ if(r.context.length>1){
+  const old=document.createElement('details');old.append(tag('summary','Earlier messages'));
+  for(const a of r.context.slice(0,-1))add(old,a);ctx.append(old)
+ }
+ add(ctx,r.context.at(-1));ctx.scrollTop=0;
+ $('prev').disabled=pos===0;
+ $('choices').replaceChildren();
+ r.choices.forEach(([text],i)=>{
+  const b=tag('button','');b.className='choice';b.append(tag('b',i+1),tag('span',text));
+  b.onclick=()=>{picked.has(i)?picked.delete(i):picked.add(i);sync()};$('choices').append(b)
+ });
+ sync();status();
+}
+function step(n){
+ if(pos+n===cases.length){show();return}
+ pos=Math.max(0,pos+n);display();window.scrollTo(0,0);
+}
+function vote(a){
+ if(a===null)delete stored[cases[pos].id];
+ else stored[cases[pos].id]=a;
+ try{localStorage.setItem(key,JSON.stringify(stored))}catch{persistent=false}
+ status();step(1);
+}
+function show(){
+ const pane=$('stats');pane.hidden=!pane.hidden;$('review').hidden=!pane.hidden;
+ $('show').textContent=pane.hidden?'See results':'Keep rating';window.scrollTo(0,0);
+ if(pane.hidden)return;
+ const tally={};
+ for(const r of cases)if(Array.isArray(stored[r.id]))r.choices.forEach(([text,labels],i)=>{
+  for(const l of labels){const t=tally[l]??=[0,0];t[0]+=Number(stored[r.id].includes(i));t[1]++}
+ });
+ const tbl=tag('table',''),top=tbl.insertRow();
+ for(const k of ['Version','Endorsed','Shown','Rate'])top.append(tag('th',k));
+ for(const [l,[a,b]] of Object.entries(tally).sort()){
+  const tr=tbl.insertRow();for(const x of [l,a,b,Math.round(100*a/b)+'%'])tr.append(tag('td',x));
+ }
+ pane.replaceChildren(tag('h2','Your endorsements'),tag('p','Identical suggestions count for both versions. Skips and empty predictions are excluded.'),tbl)
+}
+$('show').onclick=show;$('prev').onclick=()=>step(-1);$('skip').onclick=()=>vote(null);
+$('none').onclick=()=>vote([]);$('next').onclick=()=>vote([...picked]);
+$('export').onclick=()=>{
+ const ratings=cases.filter(r=>Array.isArray(stored[r.id])).map(r=>({id:r.id,shown:r.choices.flatMap(c=>c[1]),endorsed:stored[r.id].flatMap(i=>r.choices[i][1])}));
+ const a=tag('a','');a.download='second-you-ratings.json';
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(ratings)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),500)
+};
+if(!cases.length){$('review').textContent='There were no nonempty predictions in this run.';$('show').disabled=true}
+else{pos=Math.max(0,cases.findIndex(c=>!(c.id in stored)));display()}
+</script></body></html>

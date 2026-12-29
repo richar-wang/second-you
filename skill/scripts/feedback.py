@@ -85,7 +85,7 @@ def safe(s):
     if not isinstance(s, str) or h.SECRET.search(s) or h.PRIVATE.search(s):
         return ""
     s = re.sub(r"\x60{3}.*?(?:\x60{3}|\Z)", "[code]", s, flags=re.DOTALL)
-    s = re.sub(r"https?://\S+|(?:[A-Za-z]:\\|/Users/|/home/)\S+", "[path]", s)
+    s = re.sub(r"https?://\S+|(?:[A-Za-z]:[\\/]|/Users/|/home/)\S+", "[path]", s)
     return " ".join(s.split())
 
 
@@ -128,8 +128,9 @@ def t3_turns():
                r.status,r.completed_at,json_extract(r.payload_json,'$.userMessageId')
         from orchestration_v2_projection_messages m
         join orchestration_v2_projection_threads t using(thread_id)
+        join projection_projects p using(project_id)
         left join orchestration_v2_projection_runs r on m.run_id=r.run_id
-        where t.deleted_at is null and m.thread_id in
+        where t.deleted_at is null and p.deleted_at is null and m.thread_id in
           (select thread_id from orchestration_v2_projection_messages where role='user'
            and json_extract(payload_json,'$.createdBy')='user')
         order by m.thread_id,m.created_at,m.rowid"""
@@ -150,7 +151,8 @@ def t3_turns():
                     else None
                 )
             elif (
-                turns
+                role == "assistant"
+                and turns
                 and rid
                 and rid == active
                 and turns[-1][0].thread == "t3:" + tid
@@ -171,19 +173,56 @@ def t3_turns():
 
 
 def codex_turns():
-    """Only projected final messages from native main threads, never reasoning or tools."""
+    """Only visible final messages from native human sessions."""
     import harvest_codex as hc
 
-    if not any(hc.HOME.glob("thread_history_[0-9]*.sqlite")) or not h.CODEX.exists():
+    if not h.CODEX.exists():
         return
     with closing(h.read_db(h.CODEX)) as index:
         accepted = set(index.execute("select thread,ts from messages"))
-    with hc.source(hc.HOME, "state_[0-9]*.sqlite") as state:
-        native = {
-            i
-            for i, origin in state.execute("select id,originator from threads")
-            if "t3" not in (origin or "").lower()
-        }
+    native = hc.projects_for(hc.HOME, native_only=True)
+    projected = set()
+    if any(hc.HOME.glob("thread_history_[0-9]*.sqlite")):
+        for turn in projected_turns(hc, native, accepted):
+            projected.add(turn.thread.split(":", 1)[1])
+            yield turn
+    for tid, path, _ in hc.rollouts(hc.HOME):
+        if tid not in native or tid in projected:
+            continue
+        turn = None
+        for event in hc.records(path, Counter()):
+            data = event.get("payload") or {}
+            if not isinstance(data, dict):
+                continue
+            if event.get("type") == "event_msg" and data.get("type") == "user_message":
+                if turn:
+                    yield turn
+                stamp = hc.utc(event["timestamp"])
+                body = hc.clean(data.get("message")) if (tid, stamp) in accepted else ""
+                turn = Turn("codex:" + tid, stamp, body, "")
+            elif turn and data.get("phase") == "final_answer":
+                if (
+                    event.get("type") == "event_msg"
+                    and data.get("type") == "agent_message"
+                ):
+                    turn.answer = safe(data.get("message"))
+                elif (
+                    event.get("type") == "response_item"
+                    and data.get("type") == "message"
+                    and data.get("role") == "assistant"
+                ):
+                    turn.answer = safe(
+                        " ".join(
+                            part.get("text", "")
+                            for part in data.get("content", [])
+                            if part.get("type") == "output_text"
+                        )
+                    )
+        if turn:
+            yield turn
+
+
+def projected_turns(hc, native, accepted):
     with hc.source(hc.HOME, "thread_history_[0-9]*.sqlite") as db:
         pending = None
         for (
@@ -212,7 +251,12 @@ def codex_turns():
                     body = ""
                 pending = Turn("codex:" + tid, ts, body, "")
                 run = rid
-            elif pending and rid == run and d.get("phase") == "final_answer":
+            elif (
+                pending
+                and pending.thread == "codex:" + tid
+                and rid == run
+                and d.get("phase") == "final_answer"
+            ):
                 pending.answer = safe(d["text"])
         if pending:
             yield pending
@@ -228,13 +272,77 @@ def claude_turns():
                 yield Turn("claude:" + tid, ts, body, answer)
 
 
+def chatgpt_turns():
+    path = h.DATA / "chatgpt.sqlite3"
+    if path.exists():
+        with closing(h.read_db(path)) as db:
+            if db.execute(
+                "select 1 from sqlite_master where type='table' and name='turns'"
+            ).fetchone():
+                for tid, ts, body, answer in db.execute(
+                    "select thread,ts,user,answer from turns order by thread,rowid"
+                ):
+                    yield Turn("chatgpt:" + tid, ts, body, answer)
+
+
+def antigravity_turns():
+    """Join only explicit CLI inputs to final visible responses in the same session."""
+    root = h.HOME / ".gemini/antigravity-cli"
+    log = root / "history.jsonl"
+    if not log.is_file():
+        return
+    by_id = defaultdict(list)
+    for item in h.records(log):
+        tid = item.get("conversationId")
+        if (
+            isinstance(tid, str)
+            and re.fullmatch(r"[\w-]{1,80}", tid)
+            and not item.get("type")
+            and item.get("display")
+            and item.get("timestamp")
+        ):
+            by_id[tid].append(item)
+    for tid, entries in by_id.items():
+        path = root / "brain" / tid / ".system_generated/logs/transcript.jsonl"
+        if not path.is_file():
+            continue
+        turns, pos = [], 0
+        for msg in h.records(path):
+            if msg.get("source") == "USER_EXPLICIT" and msg.get("type") == "USER_INPUT":
+                # Transcript text can include host reminders. Use only the typed input.
+                text = msg.get("content") or ""
+                turn = Turn("antigravity:" + tid, msg.get("created_at") or "", "", "")
+                turns.append(turn)
+                for j in range(pos, len(entries)):
+                    raw = entries[j]["display"]
+                    if isinstance(raw, str) and raw in text:
+                        pos = j + 1
+                        turn.user = safe(h.clean(raw))
+                        turn.ts = h.iso(entries[j]["timestamp"])
+                        break
+            elif (
+                turns
+                and msg.get("source") == "MODEL"
+                and msg.get("type") == "PLANNER_RESPONSE"
+                and msg.get("status") == "DONE"
+            ):
+                turns[-1].answer = short(safe(msg.get("content")), 1200)
+        yield from turns
+
+
 def examples():
     """No approval inferred from silence, thread termination, or a change of topic."""
     import sqlite3
     import sys
 
     out = []
-    for source in (t3_turns, codex_turns, claude_turns):
+    for source in (
+        t3_turns,
+        codex_turns,
+        claude_turns,
+        antigravity_turns,
+        chatgpt_turns,
+    ):
         try:
             out.extend(pairs(source()))
         except (sqlite3.Error, OSError, KeyError, ValueError, TypeError) as exc:

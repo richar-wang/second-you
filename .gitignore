@@ -15,5 +15,15 @@
 !/skill/scripts/feedback.py
 !/skill/scripts/harvest_codex.py
 !/skill/scripts/history.py
+!/skill/scripts/workflow.py
+!/skill/scripts/sample.py
+!/skill/scripts/evaluate.py
+!/skill/scripts/results.py
+!/skill/ratings.html
 !/tests/
 !/tests/test_review.py
+!/tests/test_workflow.py
+!/tests/test_install.py
+!/.github/
+!/.github/workflows/
+!/.github/workflows/tests.yml

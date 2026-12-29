@@ -1,21 +1,64 @@
 """Install a shared Codex reviewer with small host skill files. No dependency downloads."""
 
 import argparse
+import os
 import re
-import shutil
+import shlex
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-SCRIPTS = ["astra.py", "history.py", "feedback.py", "harvest_codex.py", "benchmark.py"]
+SCRIPTS = [
+    "astra.py",
+    "history.py",
+    "feedback.py",
+    "harvest_codex.py",
+    "benchmark.py",
+    "workflow.py",
+    "sample.py",
+    "evaluate.py",
+    "results.py",
+]
 MARKER = "<!-- installed by second-you -->"
 
 
-def install(home, name="second-you", hosts=("codex", "claude", "agy"), replace=False):
+def command(runner):
+    exe = Path(sys.executable).resolve().as_posix()
+    if sys.platform == "win32":
+
+        def quote(s):
+            return "'" + s.replace("'", "''") + "'"
+
+        return "& " + quote(exe) + " -B -X utf8 " + quote(runner.as_posix())
+    return shlex.quote(exe) + " -B -X utf8 " + shlex.quote(runner.as_posix())
+
+
+def install(
+    home,
+    name="second-you",
+    hosts=("codex", "claude", "agy"),
+    replace=False,
+    codex_home=None,
+):
+    if sys.version_info < (3, 11):  # noqa: UP036 - validate the installing interpreter
+        raise ValueError("Use Python 3.11 or newer.")
     if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) or len(name) > 64:
         raise ValueError("Use a short lowercase skill name with optional hyphens.")
+    if name in {
+        "skills",
+        "sessions",
+        "plugins",
+        "rules",
+        "log",
+        "cache",
+        "tmp",
+        "memories",
+        "vendor",
+    }:
+        raise ValueError("That name is reserved by Codex. Choose another skill name.")
     source = ROOT / "skill"
-    base = home / ".codex/skills" / name
+    base = (codex_home or home / ".codex") / "skills" / name
     runner = base / "scripts/astra.py"
     folders = {
         "codex": base,
@@ -38,30 +81,48 @@ def install(home, name="second-you", hosts=("codex", "claude", "agy"), replace=F
             raise ValueError(
                 f"Existing unrelated skill: {path}. Choose --name or back it up first."
             )
-    (base / "scripts").mkdir(exist_ok=True, parents=True)
-    (base / "agents").mkdir(exist_ok=True)
+    pending = {}
     for file in SCRIPTS:
         body = (source / "scripts" / file).read_text(encoding="utf8")
         if file == "history.py":
             body = body.replace('STATE_NAME = "second-you"', f'STATE_NAME = "{name}"')
-        (base / "scripts" / file).write_text(body, encoding="utf8")
+        pending[base / "scripts" / file] = body
     display = name.replace("-", " ").title()
 
     def customize(body):
         return body.replace("Second You", display).replace("second-you", name)
 
     ui = customize((source / "agents/openai.yaml").read_text(encoding="utf8"))
-    (base / "agents/openai.yaml").write_text(ui, encoding="utf8")
-    shutil.copyfile(source / "review.md", base / "review.md")
+    pending[base / "agents/openai.yaml"] = ui
+    for file in ("review.md", "ratings.html"):
+        pending[base / file] = (source / file).read_text(encoding="utf8")
     text = customize((source / "SKILL.md").read_text(encoding="utf8"))
-    text = text.replace("__RUNNER__", runner.as_posix()).replace(
-        "python -B", ("python" if sys.platform == "win32" else "python3") + " -B"
+    text = text.replace('python -B -X utf8 "__RUNNER__"', command(runner))
+    text = text.replace(
+        'python -B -X utf8 "__EVALUATOR__"', command(runner.with_name("evaluate.py"))
     )
     for host in sorted(hosts):
         folder = folders[host]
-        folder.mkdir(exist_ok=True, parents=True)
-        (folder / "SKILL.md").write_text(text + "\n" + MARKER + "\n", encoding="utf8")
-        print("Installed", host, folder)
+        pending[folder / "SKILL.md"] = text + "\n" + MARKER + "\n"
+    for file in pending:
+        if (
+            file.is_symlink()
+            or file.parent.is_symlink()
+            or file.parent.resolve() != file.parent.parent.resolve() / file.parent.name
+            or (file.exists() and not file.is_file())
+        ):
+            raise ValueError(f"Refusing to overwrite linked or invalid path: {file}")
+    for file, body in pending.items():
+        file.parent.mkdir(exist_ok=True, parents=True)
+        with tempfile.NamedTemporaryFile(dir=file.parent, delete=False) as fp:
+            tmp = Path(fp.name)
+        try:
+            tmp.write_text(body, encoding="utf8")
+            os.replace(tmp, file)
+        finally:
+            tmp.unlink(missing_ok=True)
+    for host in sorted(hosts):
+        print("Installed", host, folders[host])
     return runner
 
 
@@ -80,4 +141,16 @@ if __name__ == "__main__":
         help="Replace a previous unmanaged version with this name",
     )
     args = parser.parse_args()
-    install(Path.home(), args.name, args.hosts, args.replace)
+    try:
+        runner = install(
+            Path.home(),
+            args.name,
+            args.hosts,
+            args.replace,
+            Path(os.environ["CODEX_HOME"]).expanduser().resolve()
+            if os.environ.get("CODEX_HOME")
+            else None,
+        )
+        print("Check login and model with", command(runner), "--check")
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
