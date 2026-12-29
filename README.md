@@ -68,7 +68,7 @@ python skill/scripts/astra.py --preview --project /path/to/store --focus "checko
 ```
 
 - Sources include compatible local Codex, T3 Code, Claude Code and Antigravity CLI histories. Coverage depends on local retention and format. Cloud-only sessions require an export.
-- To add ChatGPT history, supply an export ZIP or conversations JSON file. The command below imports user messages only. Add `--include-replies` to retain visible assistant excerpts on the active branch for paired evaluation and prior edits. Each import replaces the optional ChatGPT index.
+- To add ChatGPT history, supply an export ZIP or conversations JSON file. The command below imports user messages only. Add `--include-replies` to retain visible assistant excerpts on the active branch for paired evaluation and prior edits. The importer reads one conversation at a time and replaces the previous ChatGPT index only after a successful import. Individual large conversations can still use substantial memory.
 - Indexes and evaluation files contain plaintext. Keep them outside shared folders and source control. The default is `~/.codex/second-you/`. A custom command uses its own name under the Codex home directory. The launcher honors `CODEX_HOME`.
 - A review can return `null` for personal, emotional or interpersonal topics and quiz spoilers.
 

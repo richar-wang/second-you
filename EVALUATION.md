@@ -20,13 +20,15 @@ Preparation refreshes your local indexes and freezes a private test set. It uses
 python skill/scripts/evaluate.py run trial
 ```
 
-The default runs one case at a time. Use `--workers 2` for two concurrent cases if your computer and plan can accommodate it. Don't start a second process on the same run. The runner saves each completed step and retries a timeout or invalid format once. If the format is still invalid, it reopens Codex once for that case and resumes from the missing step. If it stops, fix the problem and repeat the run command with the same name. An unfinished comparison requires the same code and Astra model. Finish it before updating.
+The default runs one case at a time. Keep that setting on a laptop with limited free memory. Each additional worker launches another Codex process. Use `--workers 2` for two concurrent cases if your computer and plan can accommodate it.
+
+Don't start a second process on the same run. The runner saves each completed step and retries a timeout or invalid format once. If the format is still invalid, it reopens Codex once for that case and resumes from the missing step. If it stops, fix the problem and repeat the run command with the same name. An unfinished comparison requires the same code and Astra model. Finish it before updating.
 
 For a larger test, use a new name.
 
 ```sh
 python skill/scripts/evaluate.py prepare comparison --count 100
-python skill/scripts/evaluate.py run comparison --workers 2
+python skill/scripts/evaluate.py run comparison
 ```
 
 To require a retained assistant response add `--paired-only` when preparing. If the sampler finds too few unique conversations it reports the available count and stops. Lower the count or import an additional source. To use a ChatGPT export for paired replay, import it with `--include-replies` as described in the [installation guide](README.md).

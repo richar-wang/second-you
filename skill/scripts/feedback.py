@@ -130,7 +130,8 @@ def t3_turns():
         join orchestration_v2_projection_threads t using(thread_id)
         join projection_projects p using(project_id)
         left join orchestration_v2_projection_runs r on m.run_id=r.run_id
-        where t.deleted_at is null and p.deleted_at is null and m.thread_id in
+        where m.role in ('user','assistant')
+          and t.deleted_at is null and p.deleted_at is null and m.thread_id in
           (select thread_id from orchestration_v2_projection_messages where role='user'
            and json_extract(payload_json,'$.createdBy')='user')
         order by m.thread_id,m.created_at,m.rowid"""

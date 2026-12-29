@@ -11,6 +11,7 @@ import tempfile
 from collections import Counter
 from contextlib import closing
 from datetime import UTC, datetime
+from io import TextIOWrapper
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -133,6 +134,16 @@ def records(path):
                 continue
 
 
+def short_lines(stream, limit):
+    """Discard oversized transcript rows without buffering their attachments."""
+    while line := stream.readline(limit + 1):
+        if len(line) <= limit:
+            yield line
+            continue
+        while line and not line.endswith(b"\n"):
+            line = stream.readline(limit + 1)
+
+
 def t3_rows():
     db = read_db(T3)
     try:
@@ -182,10 +193,8 @@ def refresh_claude():
             continue
         rows, turns = [], []
         with p.open("rb") as f:
-            for line in f:
-                if len(line) > 100000 or not (
-                    b'"assistant"' in line or b'"user"' in line
-                ):
+            for line in short_lines(f, 100000):
+                if b'"assistant"' not in line and b'"user"' not in line:
                     continue
                 try:
                     d = json.loads(line)
@@ -277,16 +286,71 @@ def refresh_claude():
     db.close()
 
 
+def export_conversations(raw):
+    """Decode the outer JSON array incrementally, including inside a ZIP."""
+    chunk = 64 * 1024
+    decoder = json.JSONDecoder()
+    whitespace = re.compile(r"[ \r\n\t]*")
+    invalid = "Invalid ChatGPT conversation list. Existing index unchanged."
+    with TextIOWrapper(raw, encoding="utf-8-sig") as stream:
+        buf, pos = "", 0
+
+        def peek():
+            nonlocal buf, pos
+            while True:
+                pos = whitespace.match(buf, pos).end()
+                if pos < len(buf):
+                    return buf[pos]
+                buf, pos = stream.read(chunk), 0
+                if not buf:
+                    return ""
+
+        if peek() != "[":
+            raise ValueError(invalid)
+        pos += 1
+        if peek() != "]":
+            while True:
+                if peek() != "{":
+                    raise ValueError(invalid)
+                while True:
+                    try:
+                        chat, pos = decoder.raw_decode(buf, pos)
+                        break
+                    except json.JSONDecodeError as err:
+                        # A chunk can end within a string, escape or literal.
+                        # Don't keep reading past an already malformed value.
+                        if err.pos + 8 < len(buf) and not err.msg.startswith(
+                            "Unterminated string"
+                        ):
+                            raise
+                        more = stream.read(max(chunk, len(buf) - pos))
+                        if not more:
+                            raise
+                        buf, pos = buf[pos:] + more, 0
+                        del more
+                yield chat
+                del chat
+                separator = peek()
+                if separator == "]":
+                    break
+                if separator != ",":
+                    raise ValueError(invalid)
+                pos += 1
+        pos += 1
+        if peek():
+            raise ValueError(invalid)
+
+
 def chatgpt_records(path):
     if path.suffix.lower() == ".zip":
         with ZipFile(path) as archive:
             for name in archive.namelist():
                 if re.fullmatch(r"conversations(?:[-_]\d+)?\.json", Path(name).name):
                     with archive.open(name) as stream:
-                        yield from json.load(stream)
+                        yield from export_conversations(stream)
     else:
         with path.open("rb") as stream:
-            yield from json.load(stream)
+            yield from export_conversations(stream)
 
 
 def active_messages(chat):
@@ -335,52 +399,61 @@ def chatgpt_branch(messages):
     return turns
 
 
-def import_chatgpt(path, include_replies=False):
-    """Import explicit exports. Paired, visible answer excerpts are opt-in."""
-    rows, turns = [], []
-    for chat in chatgpt_records(path):
-        thread = chat.get("conversation_id") or chat.get("id")
-        messages = active_messages(chat)
-        if thread and include_replies and messages:
-            turns.extend((thread, *t) for t in chatgpt_branch(messages))
-        if not messages:
-            # Only use legacy flat exports when there is no branch ambiguity.
-            nodes = (chat.get("mapping") or {}).values()
-            if any(n.get("parent") or n.get("children") for n in nodes):
-                continue
-            messages = [node.get("message") or {} for node in nodes]
-        for msg in messages:
-            if (
-                not thread
-                or (msg.get("author") or {}).get("role") != "user"
-                or (msg.get("metadata") or {}).get(
-                    "is_visually_hidden_from_conversation"
-                )
-            ):
-                continue
-            content = msg.get("content") or {}
-            if content.get("content_type") not in ("text", "multimodal_text"):
-                continue
-            text = clean(
-                "\n".join(s for s in content.get("parts", []) if isinstance(s, str))
+def index_chat(db, chat, include_replies):
+    thread = chat.get("conversation_id") or chat.get("id")
+    if not thread:
+        return
+    messages = active_messages(chat)
+    if messages and include_replies:
+        db.executemany(
+            "insert into turns values(?,?,?,?)",
+            ((thread, *t) for t in chatgpt_branch(messages)),
+        )
+    if not messages:
+        # Only use legacy flat exports when there is no branch ambiguity.
+        nodes = (chat.get("mapping") or {}).values()
+        if any(n.get("parent") or n.get("children") for n in nodes):
+            return
+        messages = [node.get("message") or {} for node in nodes]
+    for msg in messages:
+        if (msg.get("author") or {}).get("role") != "user" or (
+            msg.get("metadata") or {}
+        ).get("is_visually_hidden_from_conversation"):
+            continue
+        content = msg.get("content") or {}
+        if content.get("content_type") not in ("text", "multimodal_text"):
+            continue
+        text = clean(
+            "\n".join(s for s in content.get("parts", []) if isinstance(s, str))
+        )
+        if text and not PRIVATE.search(text):
+            ts = msg.get("create_time") or chat.get("create_time")
+            db.execute(
+                "insert into messages values(?,?,?,?)",
+                (thread, iso(ts * 1000) if ts else "", "", text),
             )
-            if text and not PRIVATE.search(text):
-                ts = msg.get("create_time") or chat.get("create_time")
-                rows.append((thread, iso(ts * 1000) if ts else "", "", text))
-    if not rows:
-        raise ValueError("No usable ChatGPT messages found. Existing index unchanged.")
+
+
+def import_chatgpt(path, include_replies=False):
+    """Stream into one transaction. Any failure restores the previous index."""
     with closing(private_db(DATA / "chatgpt.sqlite3")) as db, db:
         db.execute("PRAGMA secure_delete=ON")
         db.execute(
             "create table if not exists messages(thread text,ts text,project text,text text)"
         )
-        db.execute("delete from messages")
-        db.executemany("insert into messages values(?,?,?,?)", rows)
         db.execute(
             "create table if not exists turns(thread text,ts text,user text,answer text)"
         )
+        db.execute("begin immediate")
+        db.execute("delete from messages")
         db.execute("delete from turns")
-        db.executemany("insert into turns values(?,?,?,?)", turns)
+        for chat in chatgpt_records(path):
+            index_chat(db, chat, include_replies)
+            del chat
+        if db.execute("select 1 from messages limit 1").fetchone() is None:
+            raise ValueError(
+                "No usable ChatGPT messages found. Existing index unchanged."
+            )
 
 
 def load_rows():

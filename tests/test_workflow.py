@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skill/scripts"))
@@ -428,6 +429,80 @@ class Workflow(unittest.TestCase):
             evaluate.freeze(
                 folder, [dict(self.inputs, other=self.item["target"])], [self.item], 1
             )
+
+    def test_export_streams_long_records_and_handles_utf8_boundaries(self):
+        first = {"id": "first", "mapping": {}}
+        second = {
+            "id": "next",
+            "note": ('unicode 🐈, [{\\"}] ' * 12000),
+            "values": [True, 2.75e-6, None],
+        }
+        raw = json.dumps([first, second], ensure_ascii=False).encode("utf-8-sig")
+        stream = io.BytesIO(raw)
+        reader = h.export_conversations(stream)
+        self.assertEqual(next(reader), first)
+        self.assertLess(stream.tell(), len(raw))
+        self.assertEqual(list(reader), [second])
+        path = self.home / "history.zip"
+        with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+            archive.writestr("conversations-001.json", raw)
+            archive.writestr("nested/conversations_002.json", "[{}]")
+        self.assertEqual(list(h.chatgpt_records(path)), [first, second, {}])
+        for literal in ["true", "false", "null", "-1.004e+06", '"\\u0021"', '"a\\"b"']:
+            for offset in range(1, len(literal)):
+                prefix = '[{"test":'
+                body = prefix + " " * (65536 - len(prefix) - offset) + literal + "}]"
+                self.assertEqual(
+                    list(h.export_conversations(io.BytesIO(body.encode()))),
+                    json.loads(body),
+                )
+
+    def test_import_rolls_back_late_error_and_rejects_malformed_arrays(self):
+        path = self.home / "chats.json"
+        chat = {
+            "id": "old",
+            "current_node": "one",
+            "mapping": {
+                "one": {
+                    "message": {
+                        "author": {"role": "user"},
+                        "create_time": 1680000000,
+                        "content": {
+                            "content_type": "text",
+                            "parts": ["Show the total above the cart."],
+                        },
+                    }
+                }
+            },
+        }
+        path.write_text(json.dumps([chat]))
+        h.import_chatgpt(path, include_replies=True)
+        initial = h.load_rows(), list(f.chatgpt_turns())
+        chat["id"] = "new"
+        with ZipFile(self.home / "broken.zip", "w") as z:
+            z.writestr("conversations-1.json", json.dumps([chat]))
+            z.writestr("conversations-2.json", '[{"id":"truncated')
+        with self.assertRaises(ValueError):
+            h.import_chatgpt(self.home / "broken.zip")
+        self.assertEqual(initial, (h.load_rows(), list(f.chatgpt_turns())))
+        for invalid in ["", "{}", "[1]", "[]", "[{},]", "[{} {}]", "[{}]x", "[{}"]:
+            path.write_text(invalid)
+            with self.assertRaises(ValueError):
+                h.import_chatgpt(path)
+        self.assertEqual(initial, (h.load_rows(), list(f.chatgpt_turns())))
+
+    def test_large_transcript_lines_are_discarded_in_pieces(self):
+        class Stream(io.BytesIO):
+            def readline(self, size=-1):
+                if not 0 < size <= 10:
+                    raise AssertionError("unexpected unbounded transcript read")
+                return super().readline(size)
+
+        source = Stream(b"first\n" + b"x" * 10000 + b"\n12345678\nlast")
+        self.assertEqual(
+            list(h.short_lines(source, 9)), [b"first\n", b"12345678\n", b"last"]
+        )
+        self.assertEqual(list(h.short_lines(Stream(b"z" * 1000), 9)), [])
 
     def test_active_chat_export_branch_and_opt_out(self):
         def node(role, body, stamp, parent=None, channel=None):
