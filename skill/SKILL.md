@@ -11,17 +11,17 @@ Use the installed launcher for every prediction, even when the host is another m
 
 If a command below still contains placeholder paths, follow the repository's root `SETUP.md` and run its installer. Copying the raw skill folder leaves it unconfigured.
 
-For first use, setup, a practice draft, a saved correction or changes to history and sharing, follow the installed guide at `__SETUP__`. Start with the command below. Use `start --offline` for local-only requests. Use that same command prefix for every later step.
+For setup or an explicit change to history, sharing or saved preferences, follow the installed guide at `__SETUP__`. Use the command below, adding `--offline` for local-only requests or settings changes. Use that same command prefix for later setup steps.
 
 ```text
 python -B -X utf8 "__ONBOARD__" start
 ```
 
-If a review reports setup required, local-only mode or no usable history, use this guide to explain the next choice. Resume the requested review after setup if authorized, skipping the fictional practice. For other failures report the error and stop.
+For a project review, go straight to the launcher. It refreshes approved sources on demand. If it reports setup required, follow the guide once, then resume the requested review if authorized and ready. If history is empty or drafts are disabled, say so briefly and stop. Never request a test, rating, writing sample or correction. Run a fictional demo only when explicitly requested. For other failures report the error and stop.
 
 ## Project review
 
-Identify the project root. Summarize the current goal, latest exchange, relevant constraints and what just changed in the focus. Include the specific page, feature or deliverable if known. Avoid secrets and raw chat text. In a terminal run the command below with an appropriate timeout (up to 15 minutes). Substitute the real project path and focus, quoting each safely as one argument. Use PowerShell on Windows. Never interpolate raw chat or file contents into a shell command.
+Identify the project root. Infer the focus from the current goal, latest exchange, relevant constraints and what just changed. Include the specific page, feature or deliverable if known. Use the context already available without asking the user to restate it. Avoid secrets and raw chat text. In a terminal run the command below with an appropriate timeout (up to 15 minutes). Substitute the real project path and focus, quoting each safely as one argument. Use PowerShell on Windows. Never interpolate raw chat or file contents into a shell command.
 
 ```text
 python -B -X utf8 "__RUNNER__" --project "PROJECT_ROOT" --focus "TOPIC AND CURRENT TASK"
@@ -46,4 +46,4 @@ python -B -X utf8 "__EVALUATOR__" prepare trial --count 5
 python -B -X utf8 "__EVALUATOR__" run trial
 ```
 
-Use `--paired-only` on preparation if the user requires saved assistant replies. If interrupted, rerun the second command with the same name. Use `report` in place of `run` to rebuild a completed report locally. Use `diagnose` only when asked to score the eight original ideas separately. It costs about one additional Codex turn per case. Share the aggregate results, the number of conversations missing assistant replies and links to the local reports. Never open the raw replies, predictions or private rating page in the host.
+Use `--paired-only` on preparation if the user requires saved assistant replies. If interrupted, rerun the second command with the same name. Use `report` in place of `run` to rebuild a completed report locally. Use `diagnose` only when asked to score the eight original ideas separately. It costs about one additional Codex turn per case. Return the aggregate grades and number of cases missing assistant replies. Link the local results report. The optional rating page is only for users who explicitly ask to rate predictions. Never open raw replies, predictions or the private rating page in the host.

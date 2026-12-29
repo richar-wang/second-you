@@ -7,16 +7,16 @@ Get a second opinion in your own voice. Second You inspects your project, finds 
 ## Paste this into your coding assistant
 
 ```text
-Install and personalize Second You from https://github.com/richar-wang/second-you. Follow SETUP.md, ask which chats I want to use, and walk me through my first draft.
+Install Second You from https://github.com/richar-wang/second-you using SETUP.md.
 ```
 
 Use an assistant that can run commands on **your computer**, like Codex, Claude Code or Antigravity. Already downloaded it? Point the assistant at [SETUP.md](SETUP.md) in the folder. It can finish setup in the same conversation, including checking for Python and Codex. You handle any sign-in or installation approvals.
 
-1. **Pick your sources.** Your assistant checks which apps are present before opening any chats. Choose the apps to include, provide a ChatGPT export or start with one example of feedback you'd actually write.
-2. **See what it found.** You'll get a count of usable messages and conversations. You can stay local and stop here.
-3. **Try it on a fictional project.** Read the draft and tell your assistant what you'd change. You can save your wording or a recurring preference for future reviews.
+Your assistant checks which apps are present before opening any chats. Choose which histories to use and whether reviews can send excerpts to OpenAI. Your assistant builds the local index and confirms setup. **No exercises, ratings or practice drafts required.**
 
-**Drafts send selected excerpts to OpenAI through your ChatGPT login in Codex.** A practice draft usually takes two Codex turns. Your account must list an OpenAI Astra model, even when the assistant installing the skill runs another model. Local setup works without Astra. No API key is needed.
+If you already have a project open, you can add *“Then review the change we just made.”* Second You uses the task and project context your assistant already has. Each requested review refreshes the sources you approved, so your ordinary feedback can inform later drafts without extra steps.
+
+Setup uses no Second You model turns. Reviews use your ChatGPT login in Codex. Your account must list an OpenAI Astra model, even when the assistant installing the skill runs another model. Local setup works without Astra. No API key is needed.
 
 ## What it sounds like
 
@@ -38,11 +38,11 @@ Open a specific project or name its path. If your app hasn't picked up the new c
 | Claude Code | `/second-you Review the new checkout` |
 | Antigravity | `/second-you What would I change about this dashboard?` |
 
-Include the latest change and any important constraints. To go beyond a draft, try *“Fix checkout, then run Second You and iterate on supported findings before showing me.”* Your assistant verifies each finding, makes only authorized changes and stops after at most three passes. A prediction never grants permission.
+To go beyond a draft, try *“Fix checkout, then run Second You and iterate on supported findings before showing me.”* Your assistant verifies each finding, makes only authorized changes and stops after at most three passes. A prediction never grants permission.
 
-## Make it sound more like you
+## Optional preferences
 
-Tell the assistant what to remember or change. No reinstall is needed.
+Second You looks for examples of how you responded to similar work. If there's something you want it to remember explicitly, or you want to change sources, tell your assistant.
 
 - *“I'd have said ‘Can we show the total earlier?’ Save that as my writing example.”*
 - *“Remember that I usually ask what a first-time customer would notice.”*
@@ -73,12 +73,12 @@ A normal review usually takes three Codex turns. A V11 check or an iteration pas
 
 ## Measure it against your own replies
 
-Ask *“Compare V10 and V11 on five fresh conversations from my history.”* The [optional comparison](EVALUATION.md) holds out one real reply per conversation, generates predictions without showing them the answers and grades them anonymously. An offline page lets you rate what you'd actually send. Benchmarks can consume substantial Codex usage. They never run during setup or a normal review.
+Ask *“Compare V10 and V11 on five fresh conversations from my history.”* The [optional comparison](EVALUATION.md) holds out one real reply per conversation, generates predictions without showing them the answers and grades them automatically. No human scoring is needed. Benchmarks can consume substantial Codex usage. They run only on request.
 
 ## Maintenance
 
 - **No Astra or wrong login.** Ask your assistant to check Second You's Codex access. Sign in to Codex with ChatGPT. Switching the host assistant doesn't add Astra access.
-- **No examples.** Ask the assistant to check source counts or teach it a writing example. The first scan of a large history can take a while.
+- **No examples yet.** Keep using your selected apps normally. Your next review checks for new messages. If no sources were found during installation, the next request can pick up setup when a supported history exists. A ChatGPT export stays fixed until you import a newer one.
 - **Update.** Ask the assistant to update from this repository with the same skill name. Reinstalling preserves your profile and indexes. If you used a version from before source selection, choose sources once before the next review. Finish in-progress benchmarks before updating.
 - **Uninstall.** Ask the assistant to remove the named skill from your apps. Specify whether to keep or delete its separate private profile, caches and evaluations. Original histories remain with the source clients.
 
@@ -92,11 +92,10 @@ python install.py --onboard
 python skill/scripts/onboard.py configure --sources claude codex --local-only
 ```
 
-Replace the source names with your choices. See [the setup guide](SETUP.md) for all options. The first command copies the skill, detects likely sources and checks the account without reading chats or running inference. The second indexes the selected sources. To enable sending selected excerpts and try a draft, run the following.
+Replace the source names with your choices. See [the setup guide](SETUP.md) for all options. The first command copies the skill, detects likely sources and checks the account without reading chats or running inference. The second indexes the selected sources. To enable sending selected excerpts and review a project, run the following.
 
 ```sh
 python skill/scripts/onboard.py configure --allow-drafts
-python skill/scripts/onboard.py practice
 python skill/scripts/astra.py --project /path/to/store --focus "The new checkout and the total on the reserve button"
 ```
 

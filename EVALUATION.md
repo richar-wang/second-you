@@ -1,6 +1,6 @@
 # Test Second You against your own replies
 
-This optional test hides your next message, predicts it using only earlier information and compares V10 with V11. You can also rate whether you would actually send the suggestions. An alternate suggestion can be useful even if your historical reply went in a different direction.
+This optional test hides your next message, predicts it using only earlier information and compares V10 with V11. Astra grades the results automatically. No manual scoring is required. An alternate suggestion can be useful even if your historical reply went in a different direction.
 
 ## Start small
 
@@ -47,7 +47,7 @@ The launcher prints the private output path. By default, a run called `trial` li
 | `gold.json` | Actual held-out replies and source identifiers |
 | `case-*.json` | The history prefix and selected examples supplied for each prediction |
 
-Open `Review.html` in a local browser. Select every suggestion you'd endorse or choose **None of these**. Skip cases with insufficient context. Identical suggestions count for both versions. Results exclude skipped cases and empty predictions. Ratings use browser storage where available. Use **Export ratings** before moving the file or clearing browser data. This exports only case IDs and the versions shown and endorsed.
+The optional `Review.html` page measures a separate question about what you would endorse. If you want to use it, open it in a local browser. Select every suggestion you'd endorse or choose **None of these**. Skip cases with insufficient context. Identical suggestions count for both versions. Results exclude skipped cases and empty predictions. Ratings use browser storage where available. Use **Export ratings** before moving the file or clearing browser data. This exports only case IDs and the versions shown and endorsed.
 
 To regenerate the three reports from a finished comparison without model calls, run the following.
 
@@ -71,6 +71,6 @@ Read `Diagnostics.md` to see how often one of the first four ideas matched, how 
 2. **Keep future information out.** Each case receives only the retained conversation up to the preceding request and answer. Retrieval draws on earlier examples from other conversations. It excludes the selected conversations and target texts. Preparation checks for exact normalized target strings in the inputs. Related wording can still occur. Historical replay does not read today's project files or reconstruct what was on your screen.
 3. **Make paired predictions.** Astra proposes eight possible messages and synthesizes a V10 draft from the first four. A separate high-effort pass checks that same draft, keeping it or correcting specific claims for V11. Both versions see the same evidence. Generated messages are always suggestions.
 4. **Grade anonymously.** Another call scores shuffled messages against the real reply. Main matches earn two points, specific partial matches one, and misses or abstentions zero. Shared topic, generic approval or a vague desire to iterate earns no credit. A separate call flags direct contradictions and negative claims the actual reply neither confirms nor contradicts. The latter are unverified, not automatically wrong.
-5. **Compare paired outcomes.** The primary count is a main or partial match without a direct contradiction flag. Inspect main matches and conflict counts separately. Intervals resample whole conversations 10,000 times. Small samples are noisy. The same model family generates and judges the predictions, so rating a few yourself is worthwhile.
+5. **Compare paired outcomes.** The primary count is a main or partial match without a direct contradiction flag. Inspect main matches and conflict counts separately. Intervals resample whole conversations 10,000 times. Small samples are noisy. The same model family generates and judges the predictions, so the grades are estimates of agreement with past replies.
 
 The original manual method is still available through `skill/scripts/benchmark.py --help` for T3 users comparing single-line control and personalized predictions. It uses a different workload and rubric from the automated V10/V11 comparison.

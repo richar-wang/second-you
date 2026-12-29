@@ -79,6 +79,77 @@ class Onboarding(InstalledFixture):
                 self.assertEqual(report["provider"], {"status": expected})
         self.assertFalse(self.data.exists())
 
+    def test_no_sources_wait_for_normal_use_without_enabling_anything(self):
+        initial = self.install_from_checkout("--name", "sample-review", "--offline")
+        self.assertEqual(initial["next"], "no_sources")
+        self.assertFalse(initial["configured"])
+        self.assertFalse(self.data.exists())
+        self.history()
+        found = self.onboard("start", "--offline")
+        self.assertEqual(found["next"], "configure")
+        self.assertEqual(found["detected_sources"], ["claude"])
+        self.assertEqual(found["sources"], [])
+        self.assertFalse(self.data.exists())
+
+    def test_first_review_uses_normal_feedback_without_a_trial(self):
+        # A source can be authorized before its first usable conversation.
+        log = self.home / "model-turns.txt"
+        self.env["TURN_LOG"] = str(log)
+        empty = self.onboard("configure", "--sources", "claude", "--allow-drafts")
+        self.assertEqual(empty["next"], "no_history")
+        self.assertFalse(empty["has_example"] or empty["has_preference"])
+        self.assertIn("No usable local history", self.call(fail=True).stderr)
+        self.history()
+        ready = self.onboard("status")
+        self.assertEqual(ready["next"], "ready")
+        self.assertFalse(ready["practice_completed"])
+        self.assertFalse(log.exists())
+        self.assertFalse((self.data / "evaluations").exists())
+
+        # Later, a new, naturally occurring correction is present in a chat.
+        # No command to teach, rate, rescan or opt in again precedes this review.
+        thread = self.home / ".claude/projects/test/later.jsonl"
+        correction = "Can we show the final cost before saving the invoice? The delivery fee needs to be visible."
+        dialogue = [
+            ("user", "Check the delivery fee on our invoice page."),
+            (
+                "assistant",
+                "The invoice page currently shows a subtotal before saving. The delivery fee appears in the confirmation dialog.",
+            ),
+            ("user", correction),
+        ]
+        thread.write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "type": role,
+                        "timestamp": f"2025-03-0{i}T11:00:00Z",
+                        "sessionId": "later",
+                        "message": {"content": [{"type": "text", "text": text}]},
+                    }
+                )
+                + "\n"
+                for i, (role, text) in enumerate(dialogue, 1)
+            ),
+            encoding="utf8",
+        )
+        draft = self.call(
+            "--focus",
+            "invoice delivery fee",
+            EXPECT='"feedback": "' + correction + '"',
+            FORBID="Fictional spreadsheet app",
+        )
+        self.assertEqual(draft.stdout.strip(), "Checkout needs a total.")
+        self.assertEqual(log.read_text().splitlines(), ["high", "low", "high"])
+        resumed = self.onboard("status")
+        self.assertEqual(resumed["next"], "ready")
+        self.assertFalse(
+            resumed["practice_completed"]
+            or resumed["has_example"]
+            or resumed["has_preference"]
+        )
+        self.assertFalse((self.data / "evaluations").exists())
+
     def test_source_choice_covers_caches_private_preview_and_replay(self):
         self.history()
         self.cli_history()
@@ -94,7 +165,7 @@ class Onboarding(InstalledFixture):
         )
         self.assertEqual(chosen["unique_messages"], 4)
         self.assertEqual(chosen["conversations"], 2)
-        self.assertEqual(chosen["next"], "practice")
+        self.assertEqual(chosen["next"], "ready")
         self.assertNotIn("MARKER", str(chosen))
         self.assertTrue((self.data / "claude.sqlite3").is_file())
         log = self.home / "turns.txt"
@@ -106,7 +177,7 @@ class Onboarding(InstalledFixture):
             FORBID="CLI_MARKER",
         )
         self.assertEqual(log.read_text().splitlines(), ["low", "high"])
-        self.assertEqual(result["next"], "feedback")
+        self.assertEqual(result["next"], "ready")
         self.assertIn("12 MB", result["scenario"])
         self.assertNotIn("MARKER", str(result))
         self.onboard("configure", "--sources", "antigravity", "--allow-drafts")
@@ -125,7 +196,7 @@ class Onboarding(InstalledFixture):
 
     def test_cold_start_correction_and_forgetting(self):
         report = self.onboard("configure", "--sources", "none", "--local-only")
-        self.assertEqual(report["next"], "teach")
+        self.assertEqual(report["next"], "local_only")
         example = (
             "CALIBRATION_MARKER Can we make it $51 upfront? I’d keep the breakdown."
         )
@@ -140,9 +211,7 @@ class Onboarding(InstalledFixture):
         self.assertIn("disabled", self.onboard("practice", PATH="", fail=True)["error"])
         for mode in [[], ["--loop"], ["--v11"]]:
             self.assertIn("Local-only", self.call(*mode, PATH="", fail=True).stderr)
-        self.assertEqual(
-            self.onboard("configure", "--allow-drafts")["next"], "practice"
-        )
+        self.assertEqual(self.onboard("configure", "--allow-drafts")["next"], "ready")
         draft = self.onboard("practice", EXPECT=example, PRACTICE_ONLY="1")
         self.assertTrue(draft["draft"])
         self.assertNotIn("CALIBRATION_MARKER", str(draft))
@@ -159,7 +228,7 @@ class Onboarding(InstalledFixture):
         self.onboard("practice", EXPECT=preference, FORBID="CALIBRATION_MARKER")
         self.assertFalse(self.onboard("forget", "example")["has_example"])
         self.onboard("forget", "both")
-        self.assertEqual(self.onboard("status")["next"], "teach")
+        self.assertEqual(self.onboard("status")["next"], "no_history")
         self.assertIn("No usable", self.call("--preview", fail=True).stderr)
         self.assertEqual([p.name for p in self.data.iterdir()], ["profile.sqlite3"])
         if os.name == "posix":
@@ -225,7 +294,7 @@ class Onboarding(InstalledFixture):
         state.write_bytes(b"broken session database")
         report = self.onboard("configure", "--sources", "codex", "--allow-drafts")
         self.assertEqual(report["refresh_failed"], ["codex"])
-        self.assertEqual(report["next"], "teach")
+        self.assertEqual(report["next"], "no_history")
         self.assertEqual(report["unique_messages"], 0)
         state.unlink()
         folder = self.codex / "sessions"

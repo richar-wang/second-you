@@ -205,7 +205,7 @@ def require_drafts():
     saved = profile()
     if saved is None:
         raise RuntimeError(
-            "Setup required. Choose sources or a writing example before using Second You."
+            "Setup required. No history sources or sharing permissions configured."
         )
     if not saved.allow_drafts:
         raise RuntimeError(
@@ -745,7 +745,9 @@ def evidence(project, focus, *, refresh_indexes=True):
     rows = collect(load_rows())
     if not (rows or saved.example or saved.preference):
         raise RuntimeError(
-            "No usable local history. Run setup to choose sources or give a writing example."
+            "No usable local history yet. Selected sources refresh on the next review."
+            if saved.sources
+            else "No usable local history. No sources selected."
         )
     terms = sorted(
         words(focus)

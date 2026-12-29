@@ -1,4 +1,4 @@
-"""Assistant-facing setup. Only 'practice' can request a model turn."""
+"""Assistant-facing setup. The separate 'practice' command is opt-in."""
 
 import argparse
 import json
@@ -70,25 +70,27 @@ def provider():
 
 
 def start(saved, offline):
+    detected = detect()
+    next_action = "status" if saved else "configure" if detected else "no_sources"
     return {
         **describe(saved),
-        "detected_sources": detect(),
+        "detected_sources": detected,
         "provider": {"status": "unchecked"} if offline else provider(),
-        "next": "status" if saved else "configure",
+        "next": next_action,
     }
 
 
 def next_step(saved, has_messages=False):
-    if not (has_messages or saved.example or saved.preference):
-        return "teach"
     if not saved.allow_drafts:
         return "local_only"
-    return "ready" if saved.practice_completed else "practice"
+    if not (has_messages or saved.example or saved.preference):
+        return "no_history"
+    return "ready"
 
 
 def status(saved):
     if not saved:
-        return {**describe(saved), "next": "configure"}
+        return start(saved, offline=True)
     failed = h.refresh()
     rows = h.collect(h.load_rows(failed=failed))
     counts = Counter(r[0].lower() for r in rows)
@@ -177,13 +179,15 @@ def teach(saved):
 
 def practice(saved):
     if not saved or not saved.allow_drafts:
-        raise SetupError("Drafts are disabled. Ask before enabling them in setup.")
+        raise SetupError("Drafts are disabled.")
     # Use a fictional brief instead of inspecting the user's current directory.
     # Reuse the indexes just refreshed by configure/status.
     try:
         data = h.evidence(h.HOME / "sample-csv-import", SCENARIO, refresh_indexes=False)
     except RuntimeError:
-        raise SetupError("No usable examples yet. Run status or teach first.") from None
+        raise SetupError(
+            "No usable examples yet. Run status to refresh selected sources."
+        ) from None
     import workflow
 
     try:
@@ -212,7 +216,7 @@ def practice(saved):
             "next": "abstained",
         }
     h.mark_practiced()
-    return {"scenario": SCENARIO, "model": model, "draft": draft, "next": "feedback"}
+    return {"scenario": SCENARIO, "model": model, "draft": draft, "next": "ready"}
 
 
 def main():
@@ -239,7 +243,9 @@ def main():
         "forget", help="Clear supplied examples or preferences."
     )
     forget.add_argument("field", choices=("example", "preference", "both"))
-    commands.add_parser("practice", help="Draft on a fictional project through Codex.")
+    commands.add_parser(
+        "practice", help="Optional demo on a fictional project through Codex."
+    )
     args = parser.parse_args()
     saved = h.profile()
     if args.action == "start":
