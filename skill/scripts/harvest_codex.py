@@ -68,7 +68,7 @@ def source(home, pattern):
 
 def records(path, counts):
     with path.open("rb") as stream:
-        for line in stream:
+        for line in history.short_lines(stream, 1024 * 1024):
             try:
                 obj = json.loads(line)
                 if isinstance(obj, dict):
@@ -122,7 +122,8 @@ def projects_for(home, native_only=False):
 
 def harvest(home=HOME, output=OUTPUT):
     counts = Counter()
-    projects = projects_for(home)
+    # T3-originated sessions have their own opt-in reader.
+    projects = projects_for(home, native_only=True)
     rows, seen = [], set()
 
     def add(thread, ts, message, origin):
@@ -181,6 +182,7 @@ def harvest(home=HOME, output=OUTPUT):
     with closing(history.private_db(output)) as db, db:
         db.execute("PRAGMA secure_delete=ON")
         db.execute("BEGIN IMMEDIATE")
+        db.execute("PRAGMA user_version=1")
         db.execute(
             "CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, thread TEXT, ts TEXT, project TEXT, text TEXT)"
         )
@@ -201,4 +203,6 @@ def harvest(home=HOME, output=OUTPUT):
 
 
 if __name__ == "__main__":
+    if "codex" not in history.enabled_sources():
+        raise SystemExit("Choose Codex as a history source in setup first.")
     print(json.dumps(harvest(), sort_keys=True))

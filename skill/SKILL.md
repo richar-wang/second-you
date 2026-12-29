@@ -1,11 +1,25 @@
 ---
 name: second-you
-description: Predict the user's own project feedback from local chat history using the latest listed OpenAI Astra. Use for a requested personal project reaction, personalized revision pass or test of this skill against prior conversations. Ordinary code review is separate.
+description: Set up or personalize Second You, change its history sources, predict the user's own project feedback with the latest listed OpenAI Astra, iterate on a draft or test predictions against earlier conversations. Ordinary code review is separate.
 ---
 
 # Second You
 
-Use the installed launcher for every prediction, even when the host is another model. Never simulate the user's feedback yourself. If the launcher fails, report the error and stop. Never switch models. This command uses the user's Codex login and passes selected historical excerpts to OpenAI. Do not read the underlying history in the host assistant.
+Use the installed launcher for every prediction, even when the host is another model. Never simulate the user's feedback yourself or switch models. Drafts pass selected excerpts to OpenAI through the user's Codex login. Do not open underlying history, indexes or previews in the host assistant.
+
+## Setup and personalization
+
+If a command below still contains placeholder paths, follow the repository's root `SETUP.md` and run its installer. Copying the raw skill folder leaves it unconfigured.
+
+For first use, setup, a practice draft, a saved correction or changes to history and sharing, follow the installed guide at `__SETUP__`. Start with the command below. Use `start --offline` for local-only requests. Use that same command prefix for every later step.
+
+```text
+python -B -X utf8 "__ONBOARD__" start
+```
+
+If a review reports setup required, local-only mode or no usable history, use this guide to explain the next choice. Resume the requested review after setup if authorized, skipping the fictional practice. For other failures report the error and stop.
+
+## Project review
 
 Identify the project root. Summarize the current goal, latest exchange, relevant constraints and what just changed in the focus. Include the specific page, feature or deliverable if known. Avoid secrets and raw chat text. In a terminal run the command below with an appropriate timeout (up to 15 minutes). Substitute the real project path and focus, quoting each safely as one argument. Use PowerShell on Windows. Never interpolate raw chat or file contents into a shell command.
 

@@ -25,9 +25,19 @@ def predict(text):
     if text.startswith("Reply with exactly READY"):
         return "READY"
     if text.startswith("# Read-only project inspection"):
-        assert "HISTORY_MARKER" not in text
+        assert "HISTORY_MARKER" not in text and "CALIBRATION_MARKER" not in text
+        assert not os.environ.get("PRACTICE_ONLY")
         return "Cart view in checkout.txt hides the fee until the last step."
+    if "Propose eight different hypotheses" in text or "A prior pass proposed four" in text:
+        if os.environ.get("PRACTICE_ONLY"):
+            assert "12 MB" in text and "Fictional spreadsheet app" in text
+        if os.environ.get("EXPECT"):
+            assert os.environ["EXPECT"] in text
+        if os.environ.get("FORBID"):
+            assert os.environ["FORBID"] not in text
     if "Propose eight different hypotheses" in text:
+        if os.environ.get("ABSTAIN"):
+            return "null"
         return json.dumps(["Can we show the cost on button "+str(i)+"?" for i in range(8)])
     if "A prior pass proposed four" in text:
         assert "button 3?" in text and "button 4?" not in text
@@ -54,9 +64,12 @@ for line in sys.stdin:
     if m=="account/read":
         res={"account":{"type":os.environ.get("LOGIN_TYPE","chatgpt")}}
     elif m=="model/list":
-        if p["cursor"] is None:res={"data":[{"model":"gpt-6.9-astra"}],"nextCursor":"next"}
+        if os.environ.get("HIDE_ASTRA"):res={"data":[{"model":"gpt-7-astra","hidden":True}]}
+        elif p["cursor"] is None:res={"data":[{"model":"gpt-6.9-astra"}],"nextCursor":"next"}
         else:res={"data":[{"model":"gpt-6.10-astra"},{"model":"gpt-7-astra","hidden":True}]}
     elif m=="thread/start":
+        if os.environ.get("PRACTICE_ONLY"):
+            assert not p["config"]["features"]["shell_tool"]
         assert p["model"]=="gpt-6.10-astra" and p["modelProvider"]=="openai"
         assert p["ephemeral"] and p["approvalPolicy"]=="never" and p["sandbox"]=="read-only"
         assert not p["config"]["features"]["apps"]
@@ -64,6 +77,9 @@ for line in sys.stdin:
              "approvalPolicy":"never","thread":{"id":"thread"}}
     elif m=="turn/start":
         if os.environ.get("DENY_TURNS"):sys.exit(3)
+        if os.environ.get("TURN_LOG"):
+            with open(os.environ["TURN_LOG"], "a") as fp:
+                fp.write(p["effort"]+"\n")
         answer=predict(p["input"][0]["text"])
         res={"turn":{"id":"turn"}}
     send({"id":req["id"],"result":res})
@@ -77,7 +93,7 @@ for line in sys.stdin:
 """
 
 
-class InstalledCLI(unittest.TestCase):
+class InstalledFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="review test ")
         self.addCleanup(tmp.cleanup)
@@ -117,7 +133,17 @@ class InstalledCLI(unittest.TestCase):
             "OPENAI_API_KEY": "synthetic-sentinel",
             "CODEX_API_KEY": "synthetic-sentinel",
         }
-        for k in ("LOGIN_TYPE", "REROUTE", "DENY_TURNS"):
+        for k in (
+            "LOGIN_TYPE",
+            "REROUTE",
+            "DENY_TURNS",
+            "EXPECT",
+            "FORBID",
+            "TURN_LOG",
+            "PRACTICE_ONLY",
+            "HIDE_ASTRA",
+            "ABSTAIN",
+        ):
             self.env.pop(k, None)
 
     def history(self):
@@ -151,10 +177,11 @@ class InstalledCLI(unittest.TestCase):
                 "".join(json.dumps(r) + "\n" for r in rows)
             )
 
-    def call(self, *args, script="astra.py", fail=False, **env):
+    def call(self, *args, script="astra.py", fail=False, stdin=None, **env):
         p = subprocess.run(
             [sys.executable, "-B", "-X", "utf8", str(self.scripts / script), *args],
             cwd=self.project,
+            input=stdin,
             check=False,
             capture_output=True,
             encoding="utf8",
@@ -164,6 +191,13 @@ class InstalledCLI(unittest.TestCase):
         self.assertEqual(p.returncode == 0, not fail, p.stderr + p.stdout)
         return p
 
+    def onboard(self, *args, **kwargs):
+        p = self.call(*args, script="onboard.py", **kwargs)
+        self.assertNotIn("Traceback", p.stderr)
+        return json.loads(p.stdout)
+
+
+class InstalledCLI(InstalledFixture):
     def test_clean_install_and_default_review(self):
         self.assertFalse(self.data.exists())
         for skill in [
@@ -176,9 +210,15 @@ class InstalledCLI(unittest.TestCase):
             self.assertNotIn("__RUNNER__", body)
             self.assertIn((self.scripts / "evaluate.py").as_posix(), body)
             self.assertNotIn("__EVALUATOR__", body)
+            self.assertIn((self.scripts / "onboard.py").as_posix(), body)
+            self.assertIn((self.scripts.parent / "SETUP.md").as_posix(), body)
+            self.assertNotIn("__ONBOARD__", body)
+            self.assertNotIn("__SETUP__", body)
         self.assertIn("6.10-astra", self.call("--check", DENY_TURNS="1").stderr)
         self.assertEqual(self.call("--smoke").stdout.strip(), "READY")
         self.assertFalse(self.data.exists())
+        self.assertIn("Setup required", self.call(fail=True).stderr)
+        self.onboard("configure", "--sources", "claude", "--allow-drafts")
         self.assertIn("No usable local history", self.call(fail=True).stderr)
         self.history()
         self.assertIn("user_examples", self.call("--status").stdout)
@@ -244,6 +284,7 @@ class InstalledCLI(unittest.TestCase):
 
     def test_personal_benchmark_and_resume(self):
         self.history()
+        self.onboard("configure", "--sources", "claude", "--allow-drafts")
         self.call(
             "prepare", "trial", "--count", "2", script="evaluate.py", DENY_TURNS="1"
         )

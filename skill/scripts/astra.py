@@ -6,6 +6,7 @@ import os
 import queue
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,18 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+
+class MissingCLI(RuntimeError):
+    pass
+
+
+class LoginRequired(RuntimeError):
+    pass
+
+
+class NoAstra(RuntimeError):
+    pass
 
 
 def latest(models):
@@ -23,7 +36,7 @@ def latest(models):
         if m and not row.get("hidden"):
             versions[tuple(map(int, m[1].split(".")))] = name
     if not versions:
-        raise RuntimeError("No supported Astra in the OpenAI model list")
+        raise NoAstra("No supported Astra in the OpenAI model list")
     return versions[max(versions)]
 
 
@@ -55,7 +68,7 @@ def command():
         if exe:
             break
     if not exe:
-        raise RuntimeError("Install Codex CLI and run codex login.")
+        raise MissingCLI("Install Codex CLI and run codex login.")
     if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
         # Prefer the native npm binary so closing stdin directly stops the app-server.
         matches = list(
@@ -153,7 +166,7 @@ class RPC:
     def check_login(self):
         account = self.call("account/read", refreshToken=False).get("account")
         if not account or account.get("type") != "chatgpt":
-            raise RuntimeError(
+            raise LoginRequired(
                 "Sign in to Codex with ChatGPT. API-key inference is disabled."
             )
 
@@ -203,6 +216,8 @@ class RPC:
         ):
             raise RuntimeError("Model, provider or read-only sandbox mismatch")
         thread_id = info["thread"]["id"]
+        if getattr(self, "profile", None) is not None:
+            self.profile.check_sharing()
         turn = self.call(
             "turn/start",
             threadId=thread_id,
@@ -243,7 +258,7 @@ class RPC:
 
 
 @contextmanager
-def server(timeout):
+def server(timeout, *, profile=None):
     env = os.environ.copy()
     for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"):
         env.pop(key, None)
@@ -261,6 +276,7 @@ def server(timeout):
     ):
         try:
             rpc = RPC(p, timeout)
+            rpc.profile = profile
             rpc.scratch = Path(scratch)
             yield rpc
         finally:
@@ -389,7 +405,12 @@ def main():
                 )
             )
         return
-    with server(900) as rpc:
+    saved = None
+    if not (args.check or args.smoke):
+        import history
+
+        saved = history.require_drafts()
+    with server(900, profile=saved) as rpc:
         model = rpc.resolve()
         print(
             f"ChatGPT login verified. OpenAI catalog selection: {model}",
@@ -402,8 +423,6 @@ def main():
                 raise RuntimeError("Unexpected smoke test response")
             print("READY")
             return
-        import history
-
         evidence = history.evidence(project, args.focus)
         print(live(rpc, project, args.focus, evidence, args.loop, v11=args.v11))
 
@@ -412,5 +431,5 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     try:
         main()
-    except (RuntimeError, OSError, ValueError) as exc:
+    except (RuntimeError, OSError, ValueError, sqlite3.Error) as exc:
         sys.exit(f"Review stopped: {exc}")

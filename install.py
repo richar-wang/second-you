@@ -1,9 +1,11 @@
 """Install a shared Codex reviewer with small host skill files. No dependency downloads."""
 
 import argparse
+import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -12,6 +14,7 @@ ROOT = Path(__file__).resolve().parent
 SCRIPTS = [
     "astra.py",
     "history.py",
+    "onboard.py",
     "feedback.py",
     "harvest_codex.py",
     "benchmark.py",
@@ -40,6 +43,8 @@ def install(
     hosts=("codex", "claude", "agy"),
     replace=False,
     codex_home=None,
+    *,
+    quiet=False,
 ):
     if sys.version_info < (3, 11):  # noqa: UP036 - validate the installing interpreter
         raise ValueError("Use Python 3.11 or newer.")
@@ -96,8 +101,13 @@ def install(
     pending[base / "agents/openai.yaml"] = ui
     for file in ("review.md", "ratings.html"):
         pending[base / file] = (source / file).read_text(encoding="utf8")
+    pending[base / "SETUP.md"] = (ROOT / "SETUP.md").read_text(encoding="utf8")
     text = customize((source / "SKILL.md").read_text(encoding="utf8"))
     text = text.replace('python -B -X utf8 "__RUNNER__"', command(runner))
+    text = text.replace("__SETUP__", (base / "SETUP.md").as_posix())
+    text = text.replace(
+        'python -B -X utf8 "__ONBOARD__"', command(runner.with_name("onboard.py"))
+    )
     text = text.replace(
         'python -B -X utf8 "__EVALUATOR__"', command(runner.with_name("evaluate.py"))
     )
@@ -121,14 +131,54 @@ def install(
             os.replace(tmp, file)
         finally:
             tmp.unlink(missing_ok=True)
-    for host in sorted(hosts):
-        print("Installed", host, folders[host])
+    if not quiet:
+        for host in sorted(hosts):
+            print("Installed", host, folders[host])
     return runner
+
+
+def onboard(runner, hosts, offline):
+    script = runner.with_name("onboard.py")
+    child = subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(script), "start"]
+        + (["--offline"] if offline else []),
+        check=False,
+        capture_output=True,
+        encoding="utf8",
+        timeout=90,
+    )
+    try:
+        result = json.loads(child.stdout)
+    except ValueError:
+        raise ValueError(
+            "Installed. Setup check failed. Run the installed onboarding command again."
+        ) from None
+    print(
+        json.dumps(
+            {
+                "installed": sorted(set(hosts) | {"codex"}),
+                "onboard_command": command(script),
+                "guide": (script.parents[1] / "SETUP.md").as_posix(),
+                **result,
+            }
+        )
+    )
+    return child.returncode
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--name", default="second-you")
+    parser.add_argument(
+        "--onboard",
+        action="store_true",
+        help="Start assistant-led setup and print JSON.",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Skip the Codex login check during --onboard.",
+    )
     parser.add_argument(
         "--hosts",
         nargs="+",
@@ -141,6 +191,8 @@ if __name__ == "__main__":
         help="Replace a previous unmanaged version with this name",
     )
     args = parser.parse_args()
+    if args.offline and not args.onboard:
+        parser.error("--offline requires --onboard")
     try:
         runner = install(
             Path.home(),
@@ -150,7 +202,15 @@ if __name__ == "__main__":
             Path(os.environ["CODEX_HOME"]).expanduser().resolve()
             if os.environ.get("CODEX_HOME")
             else None,
+            quiet=args.onboard,
+        )
+        if args.onboard:
+            sys.exit(onboard(runner, args.hosts, args.offline))
+        print(
+            "Follow SETUP.md. Begin with",
+            command(runner.with_name("onboard.py")),
+            "start",
         )
         print("Check login and model with", command(runner), "--check")
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))

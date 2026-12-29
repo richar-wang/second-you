@@ -2,6 +2,7 @@
 *
 !/.gitignore
 !/README.md
+!/SETUP.md
 !/EVALUATION.md
 !/install.py
 !/skill/
@@ -15,6 +16,7 @@
 !/skill/scripts/feedback.py
 !/skill/scripts/harvest_codex.py
 !/skill/scripts/history.py
+!/skill/scripts/onboard.py
 !/skill/scripts/workflow.py
 !/skill/scripts/sample.py
 !/skill/scripts/evaluate.py
@@ -24,6 +26,7 @@
 !/tests/test_review.py
 !/tests/test_workflow.py
 !/tests/test_install.py
+!/tests/test_onboarding.py
 !/.github/
 !/.github/workflows/
 !/.github/workflows/tests.yml

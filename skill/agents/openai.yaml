@@ -1,4 +1,4 @@
 interface:
   display_name: "Second You"
   short_description: "Predict how I'd review this project"
-  default_prompt: "Use $second-you to predict my reaction to this project."
+  default_prompt: "Use $second-you to set up my preferences if needed, then predict my reaction to this project."

@@ -31,6 +31,8 @@ def read(p):
 
 
 def prepare(folder, count=100):
+    if "t3" not in h.enabled_sources():
+        raise ValueError("This comparison needs T3 history selected in setup.")
     turns = list(t3_turns())
     candidates = sorted(pairs(turns), key=lambda p: p[1].ts)
     rows = h.collect(h.load_rows())

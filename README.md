@@ -4,6 +4,22 @@
 
 Get a second opinion in your own voice. Second You inspects your project, finds examples of how you've reacted to similar work, then drafts the feedback you might give next. You get a few paragraphs you can accept, edit or ignore.
 
+## Paste this into your coding assistant
+
+```text
+Install and personalize Second You from https://github.com/richar-wang/second-you. Follow SETUP.md, ask which chats I want to use, and walk me through my first draft.
+```
+
+Use an assistant that can run commands on **your computer**, like Codex, Claude Code or Antigravity. Already downloaded it? Point the assistant at [SETUP.md](SETUP.md) in the folder. It can finish setup in the same conversation, including checking for Python and Codex. You handle any sign-in or installation approvals.
+
+1. **Pick your sources.** Your assistant checks which apps are present before opening any chats. Choose the apps to include, provide a ChatGPT export or start with one example of feedback you'd actually write.
+2. **See what it found.** You'll get a count of usable messages and conversations. You can stay local and stop here.
+3. **Try it on a fictional project.** Read the draft and tell your assistant what you'd change. You can save your wording or a recurring preference for future reviews.
+
+**Drafts send selected excerpts to OpenAI through your ChatGPT login in Codex.** A practice draft usually takes two Codex turns. Your account must list an OpenAI Astra model, even when the assistant installing the skill runs another model. Local setup works without Astra. No API key is needed.
+
+## What it sounds like
+
 Imagine you often ask to see the full price before checkout.
 
 > Can we put $51 per seat on the first screen? If the $9 materials fee is mandatory, why am I finding out about it after I click “Reserve for $42”?
@@ -12,23 +28,9 @@ Imagine you often ask to see the full price before checkout.
 
 This is a fictional shop. Your installation builds its own index from your local chats. The repository includes no personal history, trained profile or evaluation results.
 
-## Install
+## Use it on your project
 
-You'll need Python 3.11 or later and [Codex CLI](https://developers.openai.com/codex/cli/) on PATH. Sign in to Codex with ChatGPT. **Your account must list an OpenAI Astra model.** The launcher stops if that model or login is unavailable, even if you invoke it from another assistant. No Python packages or API key are required.
-
-Run these commands in a terminal. Use `python3` if that's the name of your Python executable.
-
-```sh
-git clone https://github.com/richar-wang/second-you.git
-cd second-you
-python install.py
-python skill/scripts/astra.py --check
-python skill/scripts/astra.py --status
-```
-
-You can also [download the source ZIP](https://github.com/richar-wang/second-you/archive/refs/heads/main.zip), extract it and run the last three commands in the extracted folder. Installation copies the skill without reading chats. The login check makes no inference call. The status command indexes local chats and prints counts only. For a one-turn test without chat or project data, run `python skill/scripts/astra.py --smoke`.
-
-Start a new session in the host after installation. Open a specific project or name its path.
+Open a specific project or name its path. If your app hasn't picked up the new command, start a new session.
 
 | Host | Try this |
 | --- | --- |
@@ -36,65 +38,86 @@ Start a new session in the host after installation. Open a specific project or n
 | Claude Code | `/second-you Review the new checkout` |
 | Antigravity | `/second-you What would I change about this dashboard?` |
 
-For Codex alone use `python install.py --hosts codex`. For a personal name use `python install.py --name second-alex`. The installer prints the exact launcher command. It uses the Python interpreter you ran it with, so install from a persistent environment. The other hosts use this same Codex launcher even when their own model is different.
+Include the latest change and any important constraints. To go beyond a draft, try *“Fix checkout, then run Second You and iterate on supported findings before showing me.”* Your assistant verifies each finding, makes only authorized changes and stops after at most three passes. A prediction never grants permission.
 
-## Try a review
+## Make it sound more like you
 
-You can also call the launcher directly. These examples use the default profile. For a custom name, use the scripts in your installed skill folder for every command, including imports and benchmarks.
+Tell the assistant what to remember or change. No reinstall is needed.
 
-```sh
-python skill/scripts/astra.py --project /path/to/store --focus "The new checkout and the total on the reserve button"
-```
+- *“I'd have said ‘Can we show the total earlier?’ Save that as my writing example.”*
+- *“Remember that I usually ask what a first-time customer would notice.”*
+- *“Use only my Claude Code history.”*
+- *“Keep Second You local only.”*
+- *“Forget the writing example I gave you.”*
 
-Include the latest change and any important constraints in the focus. The default uses V10. Ask the host for V11 or add `--v11` for an extra pass that checks individual claims. The extra turn can cost more allowance without improving the prediction.
-
-A suggestion is never permission to act. For iteration, give the host an explicit task such as *“Fix checkout, then run Second You and iterate on supported findings before showing me.”* The host verifies each finding, makes only authorized changes and stops after at most three passes. The `--loop` flag returns one finding or `NO FINDING` for this purpose.
+Your profile holds one writing example and one recurring preference. Updating one replaces just that field. Ask for a custom name like `second-alex` during setup if you want a separate profile.
 
 ## How it works
 
-1. **Find examples.** Refresh local history, remove duplicates and likely automation, and retrieve project mentions, related feedback and samples of your writing. Where available, compare a previous assistant reply with your correction and the subsequent revision. No model weights change.
+1. **Find examples.** Second You refreshes the sources you chose and looks for mentions of the project, related feedback and examples of your writing. Where available it compares an earlier assistant reply with your correction and the subsequent revision. Live reviews also receive your saved example and preference. No model weights change.
 2. **Inspect the project.** A read-only Codex session examines the work and prepares a factual summary. This session doesn't receive your retrieved history. It may miss files or the precise screen you saw.
-3. **Draft feedback.** A separate session proposes eight different continuations. Another combines the first four into one draft. This is the V10 baseline.
-4. **Optionally check the draft.** V11 challenges individual claims against the work, current task and earlier decisions. It can keep the draft intact, correct unsupported details or remove invented approvals. The reviewer can still be wrong.
+3. **Draft feedback.** A separate session proposes eight different continuations. Another combines the first four into one draft. This is the V10 default.
+4. **Optionally check the draft.** Ask for V11 to check individual claims against the work, current task and earlier decisions. It can remove unsupported details or invented approvals. The reviewer can still be wrong.
 
-A normal review usually takes three Codex turns. Each of `--v11` and `--loop` adds one turn. Idea generation uses low reasoning effort. Inspection, drafting and editing use high effort. Invalid structured output can trigger one retry. The launcher selects the highest visible numeric `gpt-*-astra` version in the OpenAI catalog, rejects reported rerouting and requests no fallback. Usage comes from your Codex account and is subject to its limits and any additional credits you've configured.
+A normal review usually takes three Codex turns. A V11 check or an iteration pass adds one turn each. Invalid structured output can trigger one retry. The launcher selects the highest visible numeric `gpt-*-astra` version in the OpenAI catalog, rejects reported rerouting and requests no fallback. Usage comes from your Codex account and is subject to its limits and any additional credits you've configured.
 
 ## History and privacy
 
-**A review sends selected historical excerpts, your focus and project context to OpenAI through Codex.** Your host can see the final review and may log it. The repository maintainer receives none of these inputs through this software. Only use projects and histories you're permitted to process together. Filters can miss sensitive text. Inspect the selected examples in a private terminal before using a real project.
+**A review sends selected historical excerpts, your focus and project context to OpenAI through Codex.** Your host can see the final review and may log it. The repository maintainer receives none of these inputs through this software. Only use projects and histories you're permitted to process together. Filters can miss sensitive text.
+
+- **Sources.** Choose local Codex, T3 Code, Claude Code or Antigravity CLI histories. Coverage depends on local retention and format. Some apps mirror sessions, so the same conversation may exist in another enabled app.
+- **ChatGPT.** Give your assistant a local path to an export ZIP or conversations JSON file. It imports user messages by default. Ask to include visible assistant replies if you want paired examples. A successful import replaces any earlier ChatGPT index.
+- **Local only.** You can build the index and save examples with drafts disabled. This blocks practice, reviews and sending benchmark cases. Your host still processes what you type in its chat.
+- **Storage.** Profiles, indexes and historical evaluations are plaintext under `~/.codex/second-you/` by default. Keep them outside shared folders and source control. Disabling a source stops future retrieval from it and leaves existing caches and evaluations on disk. Forgetting a saved example cannot erase the host's own conversation logs.
+- **Abstention.** A review can return `null` for personal, emotional or interpersonal topics and quiz spoilers.
+
+## Measure it against your own replies
+
+Ask *“Compare V10 and V11 on five fresh conversations from my history.”* The [optional comparison](EVALUATION.md) holds out one real reply per conversation, generates predictions without showing them the answers and grades them anonymously. An offline page lets you rate what you'd actually send. Benchmarks can consume substantial Codex usage. They never run during setup or a normal review.
+
+## Maintenance
+
+- **No Astra or wrong login.** Ask your assistant to check Second You's Codex access. Sign in to Codex with ChatGPT. Switching the host assistant doesn't add Astra access.
+- **No examples.** Ask the assistant to check source counts or teach it a writing example. The first scan of a large history can take a while.
+- **Update.** Ask the assistant to update from this repository with the same skill name. Reinstalling preserves your profile and indexes. If you used a version from before source selection, choose sources once before the next review. Finish in-progress benchmarks before updating.
+- **Uninstall.** Ask the assistant to remove the named skill from your apps. Specify whether to keep or delete its separate private profile, caches and evaluations. Original histories remain with the source clients.
+
+<details>
+<summary>Manual install and command line use</summary>
+
+Use a persistent Python 3.11+ interpreter (`python3` on some machines). For drafts install [Codex CLI](https://developers.openai.com/codex/cli/) on PATH and sign in with ChatGPT. No Python packages are required. Clone the repository or extract the [source ZIP](https://github.com/richar-wang/second-you/archive/refs/heads/main.zip) and run these from the checkout.
+
+```sh
+python install.py --onboard
+python skill/scripts/onboard.py configure --sources claude codex --local-only
+```
+
+Replace the source names with your choices. See [the setup guide](SETUP.md) for all options. The first command copies the skill, detects likely sources and checks the account without reading chats or running inference. The second indexes the selected sources. To enable sending selected excerpts and try a draft, run the following.
+
+```sh
+python skill/scripts/onboard.py configure --allow-drafts
+python skill/scripts/onboard.py practice
+python skill/scripts/astra.py --project /path/to/store --focus "The new checkout and the total on the reserve button"
+```
+
+Use `--hosts codex` for Codex alone or `--name second-alex` for a personal command. For a custom name use the installed scripts for every command, including imports and benchmarks. The JSON output gives you the exact onboarding command. The installer pins the Python interpreter you ran it with. Reinstall with the same name and hosts if that interpreter moves.
+
+Use `--v11` for the extra check or `--loop` to get one finding for the host to verify. To inspect private excerpts yourself before a review, run the following in a private terminal. Avoid sharing this output with the assistant.
 
 ```sh
 python skill/scripts/astra.py --preview --project /path/to/store --focus "checkout pricing"
 ```
 
-- Sources include compatible local Codex, T3 Code, Claude Code and Antigravity CLI histories. Coverage depends on local retention and format. Cloud-only sessions require an export.
-- To add ChatGPT history, supply an export ZIP or conversations JSON file. The command below imports user messages only. Add `--include-replies` to retain visible assistant excerpts on the active branch for paired evaluation and prior edits. The importer reads one conversation at a time and replaces the previous ChatGPT index only after a successful import. Individual large conversations can still use substantial memory.
-- Indexes and evaluation files contain plaintext. Keep them outside shared folders and source control. The default is `~/.codex/second-you/`. A custom command uses its own name under the Codex home directory. The launcher honors `CODEX_HOME`.
-- A review can return `null` for personal, emotional or interpersonal topics and quiz spoilers.
+The following selects only ChatGPT, disables drafts and imports user messages. Add `--include-replies` to retain visible assistant excerpts on the active branch. The importer reads one conversation at a time. Individual large conversations can still use substantial memory.
 
 ```sh
-python skill/scripts/history.py --import-chatgpt /path/to/export.zip --stats
+python skill/scripts/onboard.py configure --sources chatgpt --import-chatgpt /path/to/export.zip --local-only
 ```
 
-## Measure it against your own replies
-
-The [optional comparison](EVALUATION.md) reserves one real reply per conversation, generates V10 and V11 without showing them the answers, and grades the predictions anonymously. An offline page lets you rate what you would actually send. A benchmark can consume substantial Codex usage. It never runs during installation or an ordinary review.
-
-Ask the installed skill to *“Compare V10 and V11 on five fresh conversations from my history”* or run the commands below. Use a new run name for each new sample.
-
-```sh
-python skill/scripts/evaluate.py prepare trial --count 5
-python skill/scripts/evaluate.py run trial
-```
-
-## Updating and troubleshooting
-
-- **No Astra or wrong login.** Check `codex login status` and run `python skill/scripts/astra.py --check`. Installing a different host doesn't add Astra access.
-- **No examples.** Run `--status` and check the source counts. Import an export if you don't have compatible local history. The first scan of a large history can take a while.
-- **Wrong interpreter or command missing.** Run the installer again with the intended Python executable and the same name and hosts. Restart the host. Use the printed command to distinguish launcher issues from host discovery.
-- **Update.** Pull the latest code and repeat the install command. It preserves your private index and refuses unrelated skills by default. Back up an unmanaged installation before using `--replace`.
-- **Uninstall.** Remove the named skill under `~/.codex/skills/`, `~/.claude/skills/` and `~/.gemini/config/skills/` as applicable. Delete its separate private index directory only if you want to discard its caches, imports and evaluations. Original histories remain with the source clients.
+The installer uses `~/.codex/skills/`, `~/.claude/skills/` and `~/.gemini/config/skills/`. Each profile lives under its own name in the Codex home directory. The launcher honors `CODEX_HOME`. Run `python skill/scripts/astra.py --check` to verify account access without inference.
 
 Run `python -B -m unittest discover -s tests -v` for synthetic tests. They require no login or network access.
+
+</details>
 
 Second You is an independent project inspired by Codex composer predictions. It uses the Codex app-server and regular inference.

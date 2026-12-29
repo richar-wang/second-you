@@ -4,6 +4,8 @@ This optional test hides your next message, predicts it using only earlier infor
 
 ## Start small
 
+First [set up Second You](README.md) and select at least one history source. Only selected sources are used for new cases. The example and preference you teach during setup are excluded from historical replay. Local-only mode allows preparation and reporting. Enable drafts before sending cases for grading. If you remove a source, prepare a fresh comparison before running again. Reports remain available for old comparisons.
+
 Run the following from the repository. For a custom installation use the scripts under your installed skill folder so the commands share the same private history.
 
 ```sh

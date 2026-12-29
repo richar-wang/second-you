@@ -10,6 +10,7 @@ import sys
 import tempfile
 from collections import Counter
 from contextlib import closing
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from io import TextIOWrapper
 from pathlib import Path
@@ -23,6 +24,7 @@ STATE_NAME = "second-you"
 DATA = CODEX_HOME / STATE_NAME
 CODEX = DATA / "codex.sqlite3"
 T3 = HOME / ".t3/userdata/statev2.sqlite"
+SOURCES = frozenset({"codex", "claude", "antigravity", "t3", "chatgpt"})
 EXCLUDE = re.compile(
     r"^(/[\w-]+(?:\s|$)|<|#{1,3}\s*(?:AGENTS|Instructions|Task|Environment|Context)|"
     r"delegated task node:|You are (?:an? |the |Codex)|This (?:is an app-generated|session is being continued)|"
@@ -123,9 +125,98 @@ def read_db(path):
     return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
 
 
+@dataclass(frozen=True)
+class Profile:
+    sources: frozenset[str] = frozenset()
+    allow_drafts: bool = False
+    example: str = ""
+    preference: str = ""
+    practice_completed: bool = field(default=False, compare=False)
+
+    def __post_init__(self):
+        if not self.sources <= SOURCES or type(self.allow_drafts) is not bool:
+            raise ValueError("Invalid history or sharing selection.")
+        for note in (self.example, self.preference):
+            if not isinstance(note, str) or (
+                note
+                and (
+                    len(note) > 1200
+                    or len(note) < 2
+                    or clean(note) != note
+                    or PRIVATE.search(note)
+                )
+            ):
+                raise ValueError("Use a short, non-sensitive example or preference.")
+
+    def check_sharing(self):
+        if self != require_drafts():
+            raise RuntimeError(
+                "Your settings changed. Restart with the current choices."
+            )
+
+    def save(self):
+        with closing(private_db(DATA / "profile.sqlite3")) as db, db:
+            db.execute("pragma secure_delete=on")
+            db.execute("""create table if not exists profile (
+                id integer primary key check(id=1), sources text not null,
+                drafts integer not null, example text not null, preference text not null,
+                practiced integer not null)""")
+            db.execute(
+                "insert or replace into profile values(1,?,?,?,?,?)",
+                (
+                    json.dumps(sorted(self.sources)),
+                    self.allow_drafts,
+                    self.example,
+                    self.preference,
+                    self.practice_completed,
+                ),
+            )
+
+
+def profile():
+    """A missing or unreadable choice must never opt a user into any history."""
+    check_cache()
+    path = DATA / "profile.sqlite3"
+    if not path.exists() and not path.is_symlink():
+        return None
+    with closing(read_db(path)) as db:
+        row = db.execute(
+            "select sources,drafts,example,preference,practiced from profile where id=1"
+        ).fetchone()
+    if not row or row[1] not in (0, 1) or row[4] not in (0, 1):
+        raise ValueError("Invalid profile. Run setup again.")
+    names = json.loads(row[0])
+    if not isinstance(names, list) or not all(isinstance(s, str) for s in names):
+        raise ValueError("Invalid history selection.")
+    return Profile(frozenset(names), bool(row[1]), row[2], row[3], bool(row[4]))
+
+
+def mark_practiced():
+    # A long model turn must never restore old permissions or overwrite a correction.
+    with closing(private_db(DATA / "profile.sqlite3")) as db, db:
+        db.execute("update profile set practiced=1 where id=1")
+
+
+def enabled_sources():
+    return (profile() or Profile()).sources
+
+
+def require_drafts():
+    saved = profile()
+    if saved is None:
+        raise RuntimeError(
+            "Setup required. Choose sources or a writing example before using Second You."
+        )
+    if not saved.allow_drafts:
+        raise RuntimeError(
+            "Local-only setup. Enable drafts in setup before sending examples to Astra."
+        )
+    return saved
+
+
 def records(path):
     with path.open("rb") as f:
-        for line in f:
+        for line in short_lines(f, 1024 * 1024):
             try:
                 item = json.loads(line)
                 if isinstance(item, dict):
@@ -456,14 +547,20 @@ def import_chatgpt(path, include_replies=False):
             )
 
 
-def load_rows():
+def current_codex_index(db):
+    # Pre-onboarding indexes could include T3-originated sessions. Rebuild first.
+    return db.execute("pragma user_version").fetchone()[0] == 1
+
+
+def load_rows(*, failed=None):
     check_cache()
+    enabled = enabled_sources()
     sources = {}
     for label, path in [
         ("Claude", HOME / ".claude/history.jsonl"),
         ("Antigravity", HOME / ".gemini/antigravity-cli/history.jsonl"),
     ]:
-        if path.exists():
+        if label.lower() in enabled and path.exists():
             sources[label] = [
                 (
                     label,
@@ -480,19 +577,23 @@ def load_rows():
                 and iso(d["timestamp"])
                 and not d.get("pastedContents")
             ]
-    if T3.exists():
+    if "t3" in enabled and T3.exists():
         try:
             sources["T3"] = list(t3_rows())
         except sqlite3.Error as err:
-            print(f"T3 unavailable: {err}", file=sys.stderr)
+            if failed is not None:
+                failed.append("t3")
+            print(f"T3 unavailable: {type(err).__name__}", file=sys.stderr)
     for label, path in [
         ("Claude", DATA / "claude.sqlite3"),
         ("Codex", CODEX),
         ("ChatGPT", DATA / "chatgpt.sqlite3"),
     ]:
-        if path.exists():
+        if label.lower() in enabled and path.exists():
             db = read_db(path)
             try:
+                if label == "Codex" and not current_codex_index(db):
+                    continue
                 sources.setdefault(label, []).extend(
                     (label, *r)
                     for r in db.execute("select thread,ts,project,text from messages")
@@ -550,8 +651,9 @@ def select(rows, project, terms, aliases):
                 )
             )
     cues = words(" ".join(terms + names))
-    tokens = [words(x[4]) for x in rows]
-    freq = Counter(w for ws in tokens for w in ws & cues)
+    # Retain only matches, not a second copy of each message's entire vocabulary.
+    tokens = [words(x[4]) & cues for x in rows]
+    freq = Counter(w for ws in tokens for w in ws)
     direct, local, related, voice = {}, {}, {}, {}
     neighbors = {}
     for i, (source, tid, ts, root, body) in enumerate(rows):
@@ -564,8 +666,7 @@ def select(rows, project, terms, aliases):
         elif key in neighbors and ts[:10] == neighbors[key][:10]:
             local[i] = 1
         score = sum(
-            math.log((1 + len(rows)) / (freq[t] + 1)) + 0.1
-            for t in sorted(tokens[i] & cues)
+            math.log((1 + len(rows)) / (freq[t] + 1)) + 0.1 for t in sorted(tokens[i])
         )
         editorial = int(bool(OPINION.search(body)))
         if score:
@@ -613,17 +714,23 @@ def refresh():
     import harvest_codex
 
     check_cache()
-    for fn in (refresh_claude, harvest_codex.harvest):
+    enabled = enabled_sources()
+    failed = []
+    for name, fn in (("claude", refresh_claude), ("codex", harvest_codex.harvest)):
+        if name not in enabled:
+            continue
         try:
             fn()
-        except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+            failed.append(name)
             print(
                 f"Could not refresh {fn.__name__} ({type(exc).__name__}). Using any previous index.",
                 file=sys.stderr,
             )
+    return failed
 
 
-def evidence(project, focus):
+def evidence(project, focus, *, refresh_indexes=True):
     from feedback import examples, retrieve
 
     if (
@@ -632,11 +739,13 @@ def evidence(project, focus):
         or DATA.resolve() in project.resolve().parents
     ):
         raise ValueError("Choose a project separate from the private history cache.")
-    refresh()
+    if refresh_indexes:
+        refresh()
+    saved = profile() or Profile()
     rows = collect(load_rows())
-    if not rows:
+    if not (rows or saved.example or saved.preference):
         raise RuntimeError(
-            "No usable local history. Import a chat export or check your local logs."
+            "No usable local history. Run setup to choose sources or give a writing example."
         )
     terms = sorted(
         words(focus)
@@ -653,6 +762,10 @@ def evidence(project, focus):
     )
     data["edits"] = retrieve(examples(), query)
     data["eligible_count"] = len(rows)
+    if saved.example:
+        data["user_writing_example"] = saved.example
+    if saved.preference:
+        data["user_review_preference"] = saved.preference
     return data
 
 

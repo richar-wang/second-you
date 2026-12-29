@@ -74,7 +74,7 @@ def digest(data):
     ).hexdigest()
 
 
-def freeze(folder, inputs, gold, seed):
+def freeze(folder, inputs, gold, seed, *, sources=None):
     if folder.exists():
         raise ValueError(
             "Run already exists. Use run to resume it or choose another name."
@@ -96,7 +96,12 @@ def freeze(folder, inputs, gold, seed):
             save(path / f"case-{i:04d}.json", data)
         save(
             path / "manifest.json",
-            {"seed": seed, "count": len(gold), "inputs": digest([inputs, gold])},
+            {
+                "seed": seed,
+                "count": len(gold),
+                "inputs": digest([inputs, gold]),
+                "sources": sorted(h.enabled_sources() if sources is None else sources),
+            },
         )
         path.rename(folder)
 
@@ -249,6 +254,17 @@ def diagnostic(folder, item, ask):
 
 
 def run(folder, workers, report_only=False, diagnose=False):
+    saved = None
+    if not report_only:
+        saved = h.require_drafts()
+        if not folder.is_dir():
+            raise ValueError("No such run. Prepare a named run first.")
+        private_folder(folder)
+        sources = load(folder / "manifest.json").get("sources")
+        if sources is None or not set(sources) <= saved.sources:
+            raise ValueError(
+                "History choices changed or unknown. Prepare a fresh comparison."
+            )
     inputs, gold = read_cases(folder)
     with contextlib.closing(h.private_db(folder / ".run.sqlite3")) as db:
         try:
@@ -261,10 +277,10 @@ def run(folder, workers, report_only=False, diagnose=False):
         if diagnose:
             # Never start a generation or change primary scores during diagnosis.
             run_locked(folder, workers, True, inputs, gold)
-        return run_locked(folder, workers, report_only, inputs, gold, diagnose)
+        return run_locked(folder, workers, report_only, inputs, gold, diagnose, saved)
 
 
-def run_locked(folder, workers, report_only, inputs, gold, diagnose=False):
+def run_locked(folder, workers, report_only, inputs, gold, diagnose=False, saved=None):
     n = len(gold)
     recheck = set(random.Random(2109).sample(range(n), min(n, 20)))
     local = threading.local()
@@ -284,7 +300,9 @@ def run_locked(folder, workers, report_only, inputs, gold, diagnose=False):
             with lock:
                 if not hasattr(local, "session"):
                     local.session = stack.enter_context(contextlib.ExitStack())
-                local.rpc = local.session.enter_context(astra.server(900))
+                local.rpc = local.session.enter_context(
+                    astra.server(900, profile=saved)
+                )
                 model = local.rpc.resolve()
                 if diagnose and model != load(folder / "method.json")["model"]:
                     raise RuntimeError(
@@ -392,10 +410,17 @@ def main():
             ap.error("--count must be positive")
         if folder.exists():
             ap.error("Choose a new name or use run to resume.")
+        sources = h.enabled_sources()
+        if not sources:
+            raise ValueError(
+                "Select a history source in setup to prepare a comparison."
+            )
         h.refresh()
         previous = list(folder.parent.glob("*/gold.json")) + args.exclude
         inputs, gold = sample.prepare(args.count, previous, args.seed, args.paired_only)
-        freeze(folder, inputs, gold, args.seed)
+        if h.enabled_sources() != sources:
+            raise ValueError("History choices changed during preparation. Try again.")
+        freeze(folder, inputs, gold, args.seed, sources=sources)
         paired = sum(g["kind"] == "paired" for g in gold)
         print(
             f"Frozen {len(gold)} unique conversations. {paired} paired, {len(gold) - paired} user-only."
@@ -421,5 +446,5 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     try:
         main()
-    except (ValueError, RuntimeError, OSError, KeyError) as exc:
+    except (ValueError, RuntimeError, OSError, KeyError, sqlite3.Error) as exc:
         sys.exit(f"Comparison stopped. {exc}")

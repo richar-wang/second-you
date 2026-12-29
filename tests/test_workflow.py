@@ -105,6 +105,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(ask.call_count, 1)
 
     def test_retry_one_timeout_and_preserve_method(self):
+        h.Profile(frozenset({"codex"}), allow_drafts=True).save()
         folder = evaluate.location("trial")
         evaluate.freeze(folder, [self.inputs], [self.item], 3)
         first, second = MagicMock(), MagicMock()
@@ -131,6 +132,7 @@ class Workflow(unittest.TestCase):
                 evaluate.run(folder, 1)
 
     def test_retry_only_bad_stage_with_new_session(self):
+        h.Profile(frozenset({"codex"}), allow_drafts=True).save()
         folder = evaluate.location("trial")
         evaluate.freeze(folder, [self.inputs], [self.item], 3)
         first, second = MagicMock(), MagicMock()
@@ -163,6 +165,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(rows[0]["repeat"], [1, 1])
 
     def test_malformed_input_boundaries(self):
+        h.Profile(frozenset({"claude"})).save()
         folder = self.home / ".claude/projects/demo"
         folder.mkdir(parents=True)
         events = [
@@ -350,7 +353,27 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("PRIVATE HISTORY", str(rpc.ask.call_args_list[-1]))
         self.assertIn("Final review", str(rpc.ask.call_args_list[-1]))
 
+    def test_sharing_rechecked_before_each_turn(self):
+        rpc = object.__new__(astra.RPC)
+        rpc.profile = h.Profile(frozenset({"claude"}), allow_drafts=True)
+        rpc.profile.save()
+        good = {
+            "model": "gpt-6.3-astra",
+            "modelProvider": "openai",
+            "sandbox": {"type": "readOnly"},
+            "approvalPolicy": "never",
+            "thread": {"id": "test"},
+        }
+        for changed in [h.Profile(), h.Profile(frozenset({"t3"}), allow_drafts=True)]:
+            changed.save()
+            with patch.object(rpc, "call", return_value=good) as call:
+                with self.assertRaises(RuntimeError):
+                    rpc.run(good["model"], self.home, "PRIVATE", inspect=False)
+                self.assertEqual(call.call_count, 1)
+                self.assertNotIn("PRIVATE", str(call.call_args))
+
     def test_freeze_resumable_and_order_blind(self):
+        h.Profile(frozenset({"codex"}), allow_drafts=True).save()
         folder = evaluate.location("trial")
         evaluate.freeze(folder, [self.inputs], [self.item], 3)
         with self.assertRaises(ValueError):
@@ -477,6 +500,7 @@ class Workflow(unittest.TestCase):
         }
         path.write_text(json.dumps([chat]))
         h.import_chatgpt(path, include_replies=True)
+        h.Profile(frozenset({"chatgpt"})).save()
         initial = h.load_rows(), list(f.chatgpt_turns())
         chat["id"] = "new"
         with ZipFile(self.home / "broken.zip", "w") as z:
@@ -547,6 +571,7 @@ class Workflow(unittest.TestCase):
         turns = list(f.chatgpt_turns())
         self.assertEqual(len(turns), 2)
         self.assertEqual(turns[0].answer, "Keep the total visible at checkout.")
+        h.Profile(frozenset({"chatgpt"})).save()
         self.assertNotIn("I no longer want", str(h.collect(h.load_rows())))
         self.assertNotIn("NEVER SHOW", str(turns))
         h.import_chatgpt(path)

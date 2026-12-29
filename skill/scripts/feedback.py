@@ -180,6 +180,8 @@ def codex_turns():
     if not h.CODEX.exists():
         return
     with closing(h.read_db(h.CODEX)) as index:
+        if not h.current_codex_index(index):
+            return
         accepted = set(index.execute("select thread,ts from messages"))
     native = hc.projects_for(hc.HOME, native_only=True)
     projected = set()
@@ -331,19 +333,26 @@ def antigravity_turns():
         yield from turns
 
 
+def selected_readers():
+    enabled = h.enabled_sources()
+    for name, reader in (
+        ("t3", t3_turns),
+        ("codex", codex_turns),
+        ("claude", claude_turns),
+        ("antigravity", antigravity_turns),
+        ("chatgpt", chatgpt_turns),
+    ):
+        if name in enabled:
+            yield reader
+
+
 def examples():
     """No approval inferred from silence, thread termination, or a change of topic."""
     import sqlite3
     import sys
 
     out = []
-    for source in (
-        t3_turns,
-        codex_turns,
-        claude_turns,
-        antigravity_turns,
-        chatgpt_turns,
-    ):
+    for source in selected_readers():
         try:
             out.extend(pairs(source()))
         except (sqlite3.Error, OSError, KeyError, ValueError, TypeError) as exc:
@@ -373,18 +382,18 @@ def pairs(turns):
 
 def retrieve(examples, query, limit=4):
     tokens = h.words(query) - STOP
-    docs = [
-        h.words(a.user + " " + a.answer + " " + b.user) - STOP for a, b, c in examples
-    ]
-    counts = Counter(w for d in docs for w in d & tokens)
-    scored = []
-    for i, ((a, b, c), doc) in enumerate(zip(examples, docs)):
+    matches, counts = [], Counter()
+    for i, (a, b, _) in enumerate(examples):
+        doc = h.words(a.user + " " + a.answer + " " + b.user) - STOP
         shared = doc & tokens
-        if len(shared) < 2:
-            continue
+        counts.update(shared)
+        if len(shared) >= 2:
+            matches.append((i, len(doc), shared))
+    scored = []
+    for i, length, shared in matches:
         score = (
-            sum(math.log((len(docs) + 1) / counts[w]) for w in sorted(shared))
-            / len(doc) ** 0.3
+            sum(math.log((len(examples) + 1) / counts[w]) for w in sorted(shared))
+            / length**0.3
         )
         scored.append((score, i))
     out = []

@@ -108,6 +108,8 @@ class Review(unittest.TestCase):
             install.install(self.home, "../other")
 
     def test_export(self):
+        h.Profile(frozenset({"chatgpt"})).save()
+
         def msg(role, text):
             return {
                 "message": {
@@ -185,6 +187,7 @@ class Review(unittest.TestCase):
         self.assertEqual(list(f.claude_turns()), [])
 
     def test_never_expose_the_next_request_in_same_case(self):
+        h.Profile(frozenset({"t3"})).save()
         turns = [
             f.Turn(
                 "demo",
@@ -228,6 +231,7 @@ class Review(unittest.TestCase):
             self.assertNotIn("PRIVATE_EVIDENCE", str(call.call_args))
 
     def test_evaluation(self):
+        h.Profile(frozenset({"t3"})).save()
         turns = [
             f.Turn(
                 "example",

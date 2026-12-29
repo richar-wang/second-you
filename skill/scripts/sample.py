@@ -29,13 +29,7 @@ def utc(value):
 
 def conversations():
     groups = defaultdict(list)
-    for source in (
-        f.t3_turns,
-        f.codex_turns,
-        f.claude_turns,
-        f.antigravity_turns,
-        f.chatgpt_turns,
-    ):
+    for source in f.selected_readers():
         try:
             turns = list(source())
         except (sqlite3.Error, OSError, KeyError, ValueError, TypeError) as exc:
@@ -47,6 +41,7 @@ def conversations():
 
     # Older CLI sessions can retain typed prompts after their transcripts expire.
     # Keep boundary markers for rejected messages. Never make up missing replies.
+    enabled = h.enabled_sources()
     for name, path, key in [
         ("claude", h.HOME / ".claude/history.jsonl", "sessionId"),
         (
@@ -55,7 +50,7 @@ def conversations():
             "conversationId",
         ),
     ]:
-        if not path.is_file():
+        if name not in enabled or not path.is_file():
             continue
         cli = defaultdict(list)
         for m in h.records(path):
